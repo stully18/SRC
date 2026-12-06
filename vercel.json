@@ -1,0 +1,9 @@
+{
+  "$schema": "https://openapi.vercel.sh/vercel.json",
+  "framework": null,
+  "rewrites": [
+    { "source": "/", "destination": "/api/dashboard" },
+    { "source": "/history", "destination": "/api/dashboard?_dashboard=history" },
+    { "source": "/pay-periods", "destination": "/api/dashboard?_dashboard=pay-periods" }
+  ]
+}

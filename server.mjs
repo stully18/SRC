@@ -1,0 +1,278 @@
+import { createServer } from 'node:http'
+import { pathToFileURL } from 'node:url'
+import { fetchRows, normalize, offsetDay, sampleRows, scheduleClock } from './shifts.mjs'
+import { payPeriod, scheduledHours } from './pay-period.mjs'
+
+const escape = value => String(value).replace(/[&<>"']/g, char => ({
+  '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;'
+}[char]))
+
+function timeLabel(timestamp, day) {
+  const [hour, minute] = timestamp.slice(11).split(':')
+  const time = (Number(hour) % 12 || 12) + ':' + minute + (Number(hour) < 12 ? ' AM' : ' PM')
+  return timestamp.startsWith(day) ? time : timestamp.slice(5, 10).replace('-', '/') + ' ' + time
+}
+
+function row(shift, day, label, showDescription) {
+  const description = showDescription && shift.description
+    ? '<small class="shift-description">' + escape(shift.description) + '</small>' : ''
+  return '<li><div><strong>' + escape(shift.name) + '</strong><small>' + escape(shift.role)
+    + '</small>' + description + '</div><div class="time">'
+    + (label ? '<small>' + label + '</small>' : '')
+    + timeLabel(shift.start, day) + '–' + timeLabel(shift.end, day) + '</div></li>'
+}
+
+function section(title, rows, empty) {
+  return '<section><h3>' + title + '</h3>' + (rows.length
+    ? '<ul>' + rows.join('') + '</ul>'
+    : '<p>' + empty + '</p>') + '</section>'
+}
+
+function board(shifts, { now, today, tomorrow }, showDescription) {
+  const onNow = shifts.filter(shift => shift.start <= now && now < shift.end)
+  const upcoming = new Map()
+  for (const shift of shifts) {
+    if (shift.start > now && shift.start.startsWith(today) && !upcoming.has(shift.position)) {
+      upcoming.set(shift.position, shift.start)
+    }
+  }
+  const next = shifts.filter(shift => upcoming.get(shift.position) === shift.start)
+  const tomorrowEnd = offsetDay(tomorrow, 1) + 'T00:00:00'
+  const tomorrowStart = tomorrow + 'T00:00:00'
+  const tomorrowShifts = shifts.filter(shift => shift.start < tomorrowEnd && shift.end > tomorrowStart)
+  const first = tomorrowShifts[0]?.start
+  const last = tomorrowShifts.reduce((latest, shift) => shift.end > latest ? shift.end : latest, '')
+  const edges = tomorrowShifts.filter(shift => shift.start === first || shift.end === last)
+
+  return '<div class="shift-grid">'
+    + section('On now', onNow.map(shift => row(shift, today, 'Scheduled', showDescription)), 'Nobody is scheduled right now.')
+    + section('Up next', next.map(shift => row(shift, today, 'Next shift', showDescription)), 'No more shifts start today.')
+    + section('Tomorrow', edges.map(shift => row(shift, tomorrow,
+      shift.start === first && shift.end === last ? 'First and last' : shift.start === first ? 'First in' : 'Last out',
+      showDescription
+    )), 'No published shifts found for tomorrow.')
+    + '</div>'
+}
+
+function groupShifts(shifts) {
+  const groups = { SRC: [], Pool: [], Miscellaneous: [] }
+  for (const shift of shifts) {
+    const role = shift.role.trim().toLowerCase().replace(/\s+/g, ' ')
+    const poolAssignment = /^(?:lifeguards?|hac|eastern express|rec swim|(?:rider )?swim team)$/.test(role)
+    const group = poolAssignment ? 'Pool' : ['mod', 'csr'].includes(role) ? 'SRC' : 'Miscellaneous'
+    groups[group].push(shift)
+  }
+
+  return groups
+}
+
+function groupedBoard(shifts, clock) {
+  return '<main>' + Object.entries(groupShifts(shifts))
+    .map(([name, shifts]) => '<div class="shift-group"><h2>' + name + '</h2>'
+      + board(shifts, clock, name === 'Miscellaneous') + '</div>')
+    .join('') + '</main>'
+}
+
+const weekDateLabel = new Intl.DateTimeFormat('en-US', {
+  weekday: 'short', month: 'short', day: 'numeric', timeZone: 'UTC'
+})
+
+function weekGrid(days, result) {
+  const headings = days.map(day => '<th scope="col"><time datetime="' + day + '">'
+    + weekDateLabel.format(new Date(day)) + '</time></th>').join('')
+  const rows = Object.entries(groupShifts(result.shifts)).map(([area, shifts]) => {
+    const cells = days.map(day => {
+      const dayStart = day + 'T00:00:00'
+      const dayEnd = offsetDay(day, 1) + 'T00:00:00'
+      const scheduled = shifts.filter(shift => shift.start < dayEnd && shift.end > dayStart)
+      return scheduled.length
+        ? '<td><ul>' + scheduled.map(shift => row(shift, day, '', true)).join('') + '</ul></td>'
+        : '<td class="no-shifts">No shifts</td>'
+    }).join('')
+    return '<tr><th scope="row">' + area + '</th>' + cells + '</tr>'
+  }).join('')
+  return '<div class="week-scroll" tabindex="0" role="region" aria-label="Weekly shift grid">'
+    + '<table><thead><tr><th scope="col">Area</th>' + headings + '</tr></thead><tbody>'
+    + rows + '</tbody></table></div>'
+}
+
+async function loadHistory(url, live, clock) {
+  const date = url.searchParams.get('week') ?? clock.today
+  const selectedDay = new Date(date + 'T00:00:00Z')
+  if (!/^[1-9]\d{3}-\d{2}-\d{2}$/.test(date) || !Number.isFinite(selectedDay.getTime())
+    || selectedDay.toISOString().slice(0, 10) !== date || date < '1001-01-01' || date > '9998-12-31') {
+    return { status: 400, content: '<main><p role="alert">Choose a valid date.</p><p><a href="/history">This week</a></p></main>' }
+  }
+  const monday = offsetDay(date, -((selectedDay.getUTCDay() + 6) % 7))
+  const days = Array.from({ length: 7 }, (_, index) => offsetDay(monday, index))
+  const sunday = days.at(-1)
+  const header = `<main class="history"><h2>Schedule history</h2><p>Published shifts · Eastern time</p>
+<nav class="week-nav" aria-label="Choose week">
+<a href="/history?week=${offsetDay(monday, -7)}">Previous week</a>
+<a href="/history">This week</a><a href="/history?week=${offsetDay(monday, 7)}">Next week</a>
+<form action="/history"><label for="week">Jump to date</label>
+<input id="week" name="week" type="date" value="${date}" required><button>Go</button></form></nav>
+<h3>${monday} to ${sunday}</h3>`
+  try {
+    const rows = live ? await fetchRows({ today: monday, tomorrow: sunday })
+      : days.flatMap(today => sampleRows({ today, tomorrow: offsetDay(today, 1) })
+        .filter(shift => shift.START_DATE === today))
+    const result = normalize(rows)
+    const warning = result.skipped
+      ? '<p role="status">' + result.skipped + ' published shifts had unreadable dates or times.</p>' : ''
+    return { status: 200, content: header + warning + weekGrid(days, result) + '</main>' }
+  } catch (error) {
+    return { status: 502, content: header + '<p class="error" role="alert">' + escape(error.message) + '</p></main>' }
+  }
+}
+
+function payPeriodReport(number, report) {
+  const options = Array.from({ length: 26 }, (_, index) => {
+    const value = index + 1
+    const { start, end } = payPeriod(value)
+    return `<option value="${value}"${value === number ? ' selected' : ''}>${value} · ${start} to ${end}</option>`
+  }).join('')
+  const rows = report?.employees.map(({ name, hours }) =>
+    '<tr><th scope="row">' + escape(name) + '</th><td>' + hours.toFixed(2) + '</td></tr>'
+  ).join('')
+  const total = report?.employees.reduce((sum, worker) => sum + worker.hours, 0)
+  return `<main><section class="report"><h2>2027 student pay periods</h2>
+<form action="/pay-periods"><label for="period">Pay period</label>
+<select id="period" name="period">${options}</select><button>Show hours</button></form>
+<p>Published scheduled hours (ET). Use approved time entries for payroll.</p>
+${report?.skipped ? '<p role="status">' + report.skipped + ' unreadable or unidentified published shifts were excluded.</p>' : ''}
+${rows ? `<table><thead><tr><th scope="col">Worker</th><th scope="col">Hours</th></tr></thead>
+<tbody>${rows}</tbody><tfoot><tr><th scope="row">Total · ${report.employees.length} workers</th><td>${total.toFixed(2)}</td></tr></tfoot></table>`
+: report ? '<p>No published shifts found for this period.</p>' : ''}
+</section></main>`
+}
+
+async function loadPayPeriod(url, live, clock) {
+  const requested = url.searchParams.get('period')
+  const number = requested === null
+    ? Array.from({ length: 26 }, (_, index) => index + 1).find(value => {
+      const { start, end } = payPeriod(value)
+      return start <= clock.today && clock.today <= end
+    }) ?? 1 : Number(requested)
+  if (!Number.isInteger(number) || number < 1 || number > 26) {
+    return { status: 400, content: '<p role="alert">Choose a pay period from 1 to 26.</p>' + payPeriodReport(1) }
+  }
+  const period = payPeriod(number)
+  try {
+    const rows = live ? await fetchRows({ today: period.start, tomorrow: period.end })
+      : sampleRows({ today: period.start, tomorrow: offsetDay(period.start, 1) })
+        .map(row => ({ ...row, W2W_EMPLOYEE_ID: row.FIRST_NAME }))
+    return { status: 200, content: payPeriodReport(number, scheduledHours(rows, period)) }
+  } catch (error) {
+    return { status: 502, content: '<p class="error" role="alert">' + escape(error.message) + '</p>' + payPeriodReport(number) }
+  }
+}
+
+function page(mode, clock, result, error, reportContent) {
+  return `<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>SRC Shift Board</title>
+<style>
+  :root { color-scheme: light; font-family: system-ui, sans-serif; color: #252122; background: #f6f3f1 }
+  * { box-sizing: border-box }
+  body { max-width: 69rem; margin: auto; padding: clamp(1rem, 4vw, 3rem) }
+  header { display: flex; justify-content: space-between; align-items: flex-end; gap: 1rem; flex-wrap: wrap; border-top: .35rem solid #8f2037; padding: 1.5rem 0 }
+  h1 { font-family: Georgia, serif; font-size: clamp(2.3rem, 6vw, 4rem); line-height: 1; margin: 0 }
+  p { color: #62595c; line-height: 1.5; margin: .7rem 0 0 }
+  a { display: inline-block; padding: .6rem .9rem; color: white; background: #8f2037; border-radius: .4rem; text-decoration: none }
+  .shift-group + .shift-group { margin-top: 1.5rem }
+  .shift-group h2 { margin: 0 0 .65rem }
+  .shift-grid { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 1rem }
+  section { background: white; border: 1px solid #ded6d7; border-radius: .7rem; padding: 1rem }
+  h3 { font-size: 1.1rem; margin: 0 }
+  ul { list-style: none; padding: 0; margin: .5rem 0 0 }
+  li { display: flex; justify-content: space-between; gap: .75rem; border-top: 1px solid #ece6e7; padding: .8rem 0; overflow-wrap: anywhere }
+  li:last-child { padding-bottom: 0 }
+  small { display: block; color: #62595c; font-size: .8rem }
+  .time { text-align: right; font-size: .875rem; font-variant-numeric: tabular-nums }
+  .error { border-left: .25rem solid #8f2037; background: #fff; padding: 1rem }
+  nav, .report form { display: flex; gap: .65rem; flex-wrap: wrap; align-items: center }
+  .report form { margin-top: 1rem }
+  .report select, .report button { font: inherit; padding: .45rem; max-width: 100% }
+  .report table { width: 100%; border-collapse: collapse; margin-top: 1rem }
+  .report th, .report td { border-bottom: 1px solid #ded6d7; padding: .55rem; text-align: left }
+  .report th:last-child, .report td:last-child { text-align: right; font-variant-numeric: tabular-nums }
+  .week-nav, .week-scroll { margin: 1rem 0 }
+  .week-nav form { display: flex; align-items: center; flex-wrap: wrap; gap: .45rem }
+  .week-nav input, .week-nav button { font: inherit; padding: .4rem }
+  .week-scroll { overflow: auto; border: 1px solid #ded6d7; border-radius: .7rem; background: white }
+  .week-scroll table { width: 100%; border-collapse: collapse }
+  .week-scroll th, .week-scroll td { text-align: left; vertical-align: top; padding: .65rem; border: 1px solid #ded6d7 }
+  .week-scroll th { background: #f6f3f1 }
+  .week-scroll th:first-child { position: sticky; left: 0 }
+  .week-scroll td { min-width: 8rem }
+  .week-scroll ul { margin: 0 }
+  .week-scroll li { display: block }
+  .week-scroll li:first-child { border-top: 0; padding-top: 0 }
+  .week-scroll .time { text-align: left; margin-top: .3rem }
+  .no-shifts { color: #62595c }
+  .shift-description { white-space: pre-wrap }
+  @media (max-width: 790px) { .shift-grid { grid-template-columns: 1fr } }
+</style>
+</head>
+<body>
+<header><div><h1>SRC Shift Board</h1>
+<p>${mode} · ${clock.today} · ${timeLabel(clock.now, clock.today)} ET</p></div><nav aria-label="Dashboard">${reportContent ? '<a href="/">Shift board</a>' : '<a href="/">Refresh</a>'}<a href="/history">Schedule history</a><a href="/pay-periods">Pay periods</a></nav></header>
+${reportContent ?? (error ? '<p class="error" role="alert">' + escape(error) + '</p>' : groupedBoard(result.shifts, clock))}
+${result?.skipped ? '<p role="status">' + result.skipped + ' published shifts could not be displayed because their dates or times were unreadable.</p>' : ''}
+</body>
+</html>`
+}
+
+export async function handleRequest(request, response, route) {
+  const url = new URL('http://localhost' + request.url)
+  const live = Boolean(process.env.W2W_ASSIGNED_SHIFT_URL || process.env.W2W_API_KEY)
+  url.pathname = route ?? url.pathname
+  if (!['/', '/pay-periods', '/history'].includes(url.pathname) || request.method !== 'GET') {
+    response.writeHead(404).end()
+    return
+  }
+
+  const clock = scheduleClock()
+  const mode = live ? 'Live WhenToWork' : 'Sample schedule'
+  let html
+  let status = 200
+  if (url.pathname === '/pay-periods' || url.pathname === '/history') {
+    const load = url.pathname === '/history' ? loadHistory : loadPayPeriod
+    const report = await load(url, live, clock)
+    status = report.status
+    html = page(mode, clock, null, null, report.content)
+  } else try {
+    const rows = live ? await fetchRows(clock) : sampleRows(clock)
+    html = page(mode, clock, normalize(rows))
+  } catch (error) {
+    status = 502
+    html = page(mode, clock, null, error.message)
+  }
+  response.writeHead(status, {
+    'Content-Type': 'text/html; charset=utf-8',
+    'Cache-Control': 'no-store',
+    'Content-Security-Policy': "default-src 'none'; style-src 'unsafe-inline'; frame-ancestors 'none'; form-action 'self'",
+    'X-Content-Type-Options': 'nosniff'
+  }).end(html)
+}
+
+if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) {
+  if (process.argv.includes('--check')) {
+    try {
+      const rows = await fetchRows(scheduleClock())
+      const { shifts, skipped } = normalize(rows)
+      console.log('Connected to WhenToWork. Received ' + rows.length + ' assigned shifts, including '
+        + shifts.length + ' displayable published shifts. Unreadable published shifts: ' + skipped + '.')
+    } catch (error) {
+      console.error(error.message)
+      process.exitCode = 1
+    }
+  } else {
+    const port = Number(process.env.PORT || 3000)
+    createServer(handleRequest).listen(port, '127.0.0.1', () => console.log('SRC Shift Board is at http://127.0.0.1:' + port))
+  }
+}

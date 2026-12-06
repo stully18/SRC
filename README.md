@@ -1,1 +1,47 @@
-# SRC
+# SRC Shift Board
+
+A local schedule dashboard. It shows who's scheduled now, who starts next for each position, and the first and last scheduled shifts tomorrow. The board uses Eastern time and shows published shifts.
+
+## Run with sample data
+
+Install Node.js 22 or newer. In PowerShell, open the extracted project folder and run:
+
+```powershell
+npm.cmd start
+```
+
+Open http://127.0.0.1:3000. There are no dependencies to install. Press Ctrl+C to stop the server. On macOS or Linux, use `npm` in place of `npm.cmd`.
+
+## Test the real API from your computer
+
+1. In WhenToWork, the main manager can open **Settings → Pro → Configure** and enable API access. Under General Endpoints, copy the **AssignedShiftList** URL with **Include key in URL** unchecked.
+2. In this project directory, run:
+
+   ```powershell
+   Copy-Item .env.example .env
+   notepad .env
+   ```
+
+3. Paste the endpoint after `W2W_ASSIGNED_SHIFT_URL=` and the API key after `W2W_API_KEY=`. Keep this file on your computer. The app supplies the dates and sends the key in the `key` header. If WhenToWork restricts API access by IP, run the test from an approved network.
+4. Run:
+
+   ```powershell
+   npm.cmd run check:api
+   ```
+
+   The check prints counts and keeps staff details and the key out of terminal output. A successful response with zero shifts still confirms the request went through.
+5. Restart with `npm.cmd start` and refresh the page. The header will say **Live WhenToWork**. Clearing both settings returns the app to sample mode.
+
+The server binds to loopback for local use. WhenToWork is read-only, and scheduled staffing reflects assignments rather than attendance. The app makes one request per page load and looks back one day to include typical overnight shifts.
+
+## Deploy to Vercel
+
+Import this GitHub repository as a Vercel project. The repository includes the routing configuration and uses Node.js 22 or newer.
+
+In the Vercel project settings, add these environment variables before deploying:
+
+- `DASHBOARD_PASSWORD`: a strong, unique password shared only with authorized dashboard users. Sign in as `src`.
+- `W2W_ASSIGNED_SHIFT_URL`: the HTTPS AssignedShiftList endpoint, with the key excluded from the URL.
+- `W2W_API_KEY`: the WhenToWork read-only API key.
+
+Without a dashboard password, the hosted app refuses requests. Without the two WhenToWork variables, an authenticated user can view sample data. If the API key is restricted by IP address, confirm that the deployment can reach WhenToWork before relying on live schedules.
