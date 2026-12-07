@@ -36,6 +36,8 @@ The server binds to loopback for local use. WhenToWork is read-only, and schedul
 
 ## Deploy to Vercel
 
+The **Employees** page loads the roster from WhenToWork on request. It shows active employees by default and offers an **All statuses** filter. The roster uses the same WhenToWork API key, which must have access to Employee List.
+
 Import this GitHub repository as a Vercel project. The repository includes the routing configuration and uses Node.js 22 or newer.
 
 In the Vercel project settings, add these environment variables before deploying:

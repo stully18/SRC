@@ -26,7 +26,7 @@ export default async function dashboard(request, response) {
   const url = new URL(request.url, 'https://localhost')
   const view = url.searchParams.get('_dashboard')
   const route = url.pathname === '/api/dashboard'
-    ? view === 'history' ? '/history' : view === 'pay-periods' ? '/pay-periods' : '/'
+    ? ['history', 'pay-periods', 'employees'].includes(view) ? '/' + view : '/'
     : url.pathname
   await handleRequest(request, response, route)
 }

@@ -1,6 +1,6 @@
 import { createServer } from 'node:http'
 import { pathToFileURL } from 'node:url'
-import { fetchRows, normalize, offsetDay, sampleRows, scheduleClock } from './shifts.mjs'
+import { fetchEmployeeRows, fetchRows, normalize, offsetDay, sampleRows, scheduleClock } from './shifts.mjs'
 import { payPeriod, scheduledHours } from './pay-period.mjs'
 
 const escape = value => String(value).replace(/[&<>"']/g, char => ({
@@ -168,6 +168,65 @@ async function loadPayPeriod(url, live, clock) {
   }
 }
 
+function employeeStatus(value) {
+  const status = String(value ?? '').trim().toLowerCase()
+  // The live WhenToWork roster uses 0 for its currently scheduled employees.
+  if (['0', 'a', 'active'].includes(status)) return 'Active'
+  if (['i', 'inactive'].includes(status)) return 'Inactive'
+  return 'Unverified'
+}
+
+function employeeContacts(row) {
+  const emails = String(row.EMAILS ?? '').split(/[\s,;]+/)
+    .filter(email => /^[^@<>]+@[^@<>]+\.[^@<>]+$/.test(email))
+  const phones = [row.MOBILE_PHONE, row.PHONE, row.PHONE_2]
+    .map(phone => String(phone ?? '').trim()).filter(Boolean)
+  const emailLinks = [...new Set(emails)].map(email =>
+    '<a href="mailto:' + escape(encodeURIComponent(email).replace('%40', '@')) + '">' + escape(email) + '</a>'
+  )
+  const phoneLinks = [...new Set(phones)].map(phone => {
+    const dial = phone.replace(/[ ().-]/g, '')
+    return /^\+?\d{7,15}$/.test(dial)
+      ? '<a href="tel:' + dial + '">' + escape(phone) + '</a>' : escape(phone)
+  })
+  return [emailLinks, phoneLinks].map(links => links.length ? links.join('<br>') : '—')
+}
+
+async function loadEmployees(url, live) {
+  const query = (url.searchParams.get('q') ?? '').trim().slice(0, 120)
+  const all = url.searchParams.get('status') === 'all'
+  const form = `<main><section class="report roster"><h2>Employee roster</h2>
+<form action="/employees"><label for="q">Employee name</label><input id="q" name="q" type="search" value="${escape(query)}" maxlength="120">
+<label for="status">Status</label><select id="status" name="status"><option value="active">Active</option>
+<option value="all"${all ? ' selected' : ''}>All statuses</option></select><button>Show employees</button></form>`
+  try {
+    const rows = live ? await fetchEmployeeRows() : []
+    const employees = rows.map(row => {
+      const first = String(row.FIRST_NAME ?? '').trim()
+      const last = String(row.LAST_NAME ?? '').trim()
+      return { first, last, name: [first, last].filter(Boolean).join(' ') || 'Unnamed employee', status: employeeStatus(row.STATUS), row }
+    }).sort((a, b) => a.last.localeCompare(b.last) || a.first.localeCompare(b.first))
+    const active = employees.filter(employee => employee.status === 'Active').length
+    const unverified = employees.filter(employee => employee.status === 'Unverified').length
+    const matching = employees.filter(employee =>
+      (all || employee.status === 'Active') && query.toLowerCase().split(/\s+/)
+        .every(term => employee.name.toLowerCase().includes(term))
+    )
+    const entries = matching.map(({ name, status, row }) => {
+      const [emails, phones] = employeeContacts(row)
+      return '<tr><th scope="row">' + escape(name) + '</th><td>' + emails + '</td><td>' + phones
+        + '</td><td>' + status + '</td></tr>'
+    }).join('')
+    const content = !live ? '<p>Connect WhenToWork to view your employee roster.</p>' : `
+<p>${matching.length} shown · ${active} active · ${employees.length} total${unverified ? ' · ' + unverified + ' with unverified status' : ''}</p>
+${entries ? '<div class="roster-scroll"><table><thead><tr><th scope="col">Employee</th><th scope="col">Email</th><th scope="col">Phone</th><th scope="col">Status</th></tr></thead><tbody>' + entries + '</tbody></table></div>'
+  : '<p>No employees match these filters.</p>'}`
+    return { status: 200, content: form + content + '</section></main>' }
+  } catch (error) {
+    return { status: 502, content: form + '<p class="error" role="alert">' + escape(error.message) + '</p></section></main>' }
+  }
+}
+
 function page(mode, clock, result, error, reportContent) {
   return `<!doctype html>
 <html lang="en">
@@ -200,6 +259,10 @@ function page(mode, clock, result, error, reportContent) {
   .report table { width: 100%; border-collapse: collapse; margin-top: 1rem }
   .report th, .report td { border-bottom: 1px solid #ded6d7; padding: .55rem; text-align: left }
   .report th:last-child, .report td:last-child { text-align: right; font-variant-numeric: tabular-nums }
+  .roster-scroll { overflow-x: auto }
+  .roster input { font: inherit; padding: .45rem; max-width: 100% }
+  .roster td, .roster th { overflow-wrap: anywhere }
+  .roster td a { display: inline; padding: 0; background: transparent; color: #8f2037; text-decoration: underline }
   .week-nav, .week-scroll { margin: 1rem 0 }
   .week-nav form { display: flex; align-items: center; flex-wrap: wrap; gap: .45rem }
   .week-nav input, .week-nav button { font: inherit; padding: .4rem }
@@ -220,7 +283,7 @@ function page(mode, clock, result, error, reportContent) {
 </head>
 <body>
 <header><div><h1>SRC Shift Board</h1>
-<p>${mode} · ${clock.today} · ${timeLabel(clock.now, clock.today)} ET</p></div><nav aria-label="Dashboard">${reportContent ? '<a href="/">Shift board</a>' : '<a href="/">Refresh</a>'}<a href="/history">Schedule history</a><a href="/pay-periods">Pay periods</a></nav></header>
+<p>${mode} · ${clock.today} · ${timeLabel(clock.now, clock.today)} ET</p></div><nav aria-label="Dashboard">${reportContent ? '<a href="/">Shift board</a>' : '<a href="/">Refresh</a>'}<a href="/history">Schedule history</a><a href="/pay-periods">Pay periods</a><a href="/employees">Employees</a></nav></header>
 ${reportContent ?? (error ? '<p class="error" role="alert">' + escape(error) + '</p>' : groupedBoard(result.shifts, clock))}
 ${result?.skipped ? '<p role="status">' + result.skipped + ' published shifts could not be displayed because their dates or times were unreadable.</p>' : ''}
 </body>
@@ -231,7 +294,8 @@ export async function handleRequest(request, response, route) {
   const url = new URL('http://localhost' + request.url)
   const live = Boolean(process.env.W2W_ASSIGNED_SHIFT_URL || process.env.W2W_API_KEY)
   url.pathname = route ?? url.pathname
-  if (!['/', '/pay-periods', '/history'].includes(url.pathname) || request.method !== 'GET') {
+  const reportLoaders = { '/history': loadHistory, '/pay-periods': loadPayPeriod, '/employees': loadEmployees }
+  if ((url.pathname !== '/' && !Object.hasOwn(reportLoaders, url.pathname)) || request.method !== 'GET') {
     response.writeHead(404).end()
     return
   }
@@ -240,8 +304,8 @@ export async function handleRequest(request, response, route) {
   const mode = live ? 'Live WhenToWork' : 'Sample schedule'
   let html
   let status = 200
-  if (url.pathname === '/pay-periods' || url.pathname === '/history') {
-    const load = url.pathname === '/history' ? loadHistory : loadPayPeriod
+  const load = reportLoaders[url.pathname]
+  if (load) {
     const report = await load(url, live, clock)
     status = report.status
     html = page(mode, clock, null, null, report.content)

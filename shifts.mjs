@@ -82,7 +82,7 @@ function readRows(payload) {
   return payload
 }
 
-export async function fetchRows(clock, env = process.env, request = fetch) {
+function assignedShiftUrl(env) {
   if (!env.W2W_ASSIGNED_SHIFT_URL || !env.W2W_API_KEY) {
     throw new Error('Set W2W_ASSIGNED_SHIFT_URL and W2W_API_KEY in .env first.')
   }
@@ -99,9 +99,10 @@ export async function fetchRows(clock, env = process.env, request = fetch) {
   for (const name of [...url.searchParams.keys()]) {
     if (['key', 'start_date', 'end_date'].includes(name.toLowerCase())) url.searchParams.delete(name)
   }
-  url.searchParams.set('START_DATE', apiDate(offsetDay(clock.today, -1)))
-  url.searchParams.set('END_DATE', apiDate(clock.tomorrow))
+  return url
+}
 
+async function requestWhenToWork(url, env, request) {
   let response
   try {
     response = await request(url, {
@@ -115,13 +116,38 @@ export async function fetchRows(clock, env = process.env, request = fetch) {
   if (!response.ok) {
     throw new Error('WhenToWork returned HTTP ' + response.status + '. Check the copied endpoint, key, and any IP restrictions.')
   }
-  let payload
   try {
-    payload = await response.json()
+    return await response.json()
   } catch {
     throw new Error('WhenToWork returned a response that was not JSON. Check the copied endpoint and API settings.')
   }
-  return readRows(payload)
+}
+
+export async function fetchRows(clock, env = process.env, request = fetch) {
+  const url = assignedShiftUrl(env)
+  url.searchParams.set('START_DATE', apiDate(offsetDay(clock.today, -1)))
+  url.searchParams.set('END_DATE', apiDate(clock.tomorrow))
+  return readRows(await requestWhenToWork(url, env, request))
+}
+
+export async function fetchEmployeeRows(env = process.env, request = fetch) {
+  const url = assignedShiftUrl(env)
+  url.pathname = url.pathname.replace(/assignedshiftlist\/?$/i, 'EmployeeList')
+  for (const name of [...url.searchParams.keys()]) {
+    if (name.toLowerCase() === 'detail') url.searchParams.delete(name)
+  }
+  url.searchParams.set('detail', 'Y')
+  const payload = await requestWhenToWork(url, env, request)
+  const isEmployee = row => row && typeof row === 'object' && Object.hasOwn(row, 'W2W_EMPLOYEE_ID')
+  const arrays = payload && typeof payload === 'object' && !Array.isArray(payload)
+    ? Object.values(payload).filter(Array.isArray) : []
+  const employeeArrays = arrays.filter(rows => rows.length && rows.every(isEmployee))
+  const rows = Array.isArray(payload) ? payload
+    : employeeArrays.length === 1 ? employeeArrays[0] : arrays.length === 1 ? arrays[0] : null
+  if (!Array.isArray(rows) || !rows.every(isEmployee)) {
+    throw new Error('WhenToWork returned an unexpected Employee List response.')
+  }
+  return rows
 }
 
 export function sampleRows({ today, tomorrow }) {
