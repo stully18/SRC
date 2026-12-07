@@ -55,11 +55,13 @@ function board(shifts, { now, today, tomorrow }, showDescription) {
     + '</div>'
 }
 
+const poolPosition = /^(?:lifeguards?|hac|eastern express|rec swim|(?:rider )?swim team)$/
+
 function groupShifts(shifts) {
   const groups = { SRC: [], Pool: [], Miscellaneous: [] }
   for (const shift of shifts) {
     const role = shift.role.trim().toLowerCase().replace(/\s+/g, ' ')
-    const poolAssignment = /^(?:lifeguards?|hac|eastern express|rec swim|(?:rider )?swim team)$/.test(role)
+    const poolAssignment = poolPosition.test(role)
     const group = poolAssignment ? 'Pool' : ['mod', 'csr'].includes(role) ? 'SRC' : 'Miscellaneous'
     groups[group].push(shift)
   }
@@ -186,7 +188,7 @@ function employeePhone(row) {
     ? '<a href="tel:' + dial + '">' + escape(phone) + '</a>' : escape(phone)
 }
 
-const rosterRoles = ['CSR', 'MOD', 'Official', 'Graduate Assistant']
+const rosterRoles = ['CSR', 'MOD', 'Official', 'Graduate Assistant', 'Lifeguard']
 const printScript = "document.getElementById('print-roster').addEventListener('click', () => window.print())"
 const printScriptHash = createHash('sha256').update(printScript).digest('base64')
 
@@ -194,8 +196,9 @@ function employeePositions(shifts) {
   const positions = new Map()
   for (const shift of shifts) {
     if (shift.PUBLISHED !== 'Y' || !shift.W2W_EMPLOYEE_ID) continue
-    const name = String(shift.POSITION_NAME ?? '').trim().toLowerCase()
-    const role = name === 'mod+' ? 'MOD' : rosterRoles.find(label => label.toLowerCase() === name)
+    const name = String(shift.POSITION_NAME ?? '').trim().toLowerCase().replace(/\s+/g, ' ')
+    const role = poolPosition.test(name) ? 'Lifeguard'
+      : name === 'mod+' ? 'MOD' : rosterRoles.find(label => label.toLowerCase() === name)
     if (!role) continue
     const employee = String(shift.W2W_EMPLOYEE_ID)
     if (!positions.has(employee)) positions.set(employee, new Set())
