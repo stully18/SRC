@@ -183,9 +183,11 @@ function employeePhone(row) {
   const phone = [row.PHONE, row.MOBILE_PHONE, row.PHONE_2]
     .map(value => String(value ?? '').trim()).find(Boolean)
   if (!phone) return '—'
-  const dial = phone.replace(/[ ().-]/g, '')
+  const dial = phone.replace(/[\s().\-–—]/g, '')
+  const formatted = dial.replace(/^(?:\+?1)?(\d{3})(\d{3})(\d{4})$/, '$1-$2-$3')
+  const label = formatted === dial ? phone : formatted
   return /^\+?\d{7,15}$/.test(dial)
-    ? '<a href="tel:' + dial + '">' + escape(phone) + '</a>' : escape(phone)
+    ? '<a href="tel:' + dial + '">' + escape(label) + '</a>' : escape(phone)
 }
 
 const rosterRoles = ['CSR', 'MOD', 'Official', 'Graduate Assistant', 'Lifeguard']
@@ -290,7 +292,7 @@ function page(mode, clock, result, error, reportContent) {
   .roster input { font: inherit; padding: .45rem; max-width: 100% }
   .roster-group { margin-top: 1.35rem }
   .roster-group table { margin-top: .55rem; table-layout: fixed }
-  .roster-group :is(th, td) { text-align: left; overflow-wrap: anywhere }
+  .roster .roster-group :is(th, td) { text-align: left; overflow-wrap: anywhere }
   .roster-group thead { background: #eee4e7; color: #4b1b26 }
   .roster-group tbody th { font-weight: 500 }
   .roster-group tbody tr:nth-child(even) { background: #f8f5f5 }
