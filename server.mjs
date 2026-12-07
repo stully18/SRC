@@ -1,3 +1,4 @@
+import { createHash } from 'node:crypto'
 import { createServer } from 'node:http'
 import { pathToFileURL } from 'node:url'
 import { fetchEmployeeRows, fetchRows, normalize, offsetDay, sampleRows, scheduleClock } from './shifts.mjs'
@@ -176,51 +177,75 @@ function employeeStatus(value) {
   return 'Unverified'
 }
 
-function employeeContacts(row) {
-  const emails = String(row.EMAILS ?? '').split(/[\s,;]+/)
-    .filter(email => /^[^@<>]+@[^@<>]+\.[^@<>]+$/.test(email))
-  const phones = [row.MOBILE_PHONE, row.PHONE, row.PHONE_2]
-    .map(phone => String(phone ?? '').trim()).filter(Boolean)
-  const emailLinks = [...new Set(emails)].map(email =>
-    '<a href="mailto:' + escape(encodeURIComponent(email).replace('%40', '@')) + '">' + escape(email) + '</a>'
-  )
-  const phoneLinks = [...new Set(phones)].map(phone => {
-    const dial = phone.replace(/[ ().-]/g, '')
-    return /^\+?\d{7,15}$/.test(dial)
-      ? '<a href="tel:' + dial + '">' + escape(phone) + '</a>' : escape(phone)
-  })
-  return [emailLinks, phoneLinks].map(links => links.length ? links.join('<br>') : '—')
+function employeePhone(row) {
+  const phone = [row.PHONE, row.MOBILE_PHONE, row.PHONE_2]
+    .map(value => String(value ?? '').trim()).find(Boolean)
+  if (!phone) return '—'
+  const dial = phone.replace(/[ ().-]/g, '')
+  return /^\+?\d{7,15}$/.test(dial)
+    ? '<a href="tel:' + dial + '">' + escape(phone) + '</a>' : escape(phone)
 }
 
-async function loadEmployees(url, live) {
+const rosterRoles = ['CSR', 'MOD', 'Official', 'Graduate Assistant']
+const printScript = "document.getElementById('print-roster').addEventListener('click', () => window.print())"
+const printScriptHash = createHash('sha256').update(printScript).digest('base64')
+
+function employeePositions(shifts) {
+  const positions = new Map()
+  for (const shift of shifts) {
+    if (shift.PUBLISHED !== 'Y' || !shift.W2W_EMPLOYEE_ID) continue
+    const name = String(shift.POSITION_NAME ?? '').trim().toLowerCase()
+    const role = name === 'mod+' ? 'MOD' : rosterRoles.find(label => label.toLowerCase() === name)
+    if (!role) continue
+    const employee = String(shift.W2W_EMPLOYEE_ID)
+    if (!positions.has(employee)) positions.set(employee, new Set())
+    positions.get(employee).add(role)
+  }
+  return positions
+}
+
+function rosterGroup(role, employees, showStatus) {
+  const rows = employees.map(({ name, status, row }) =>
+    '<tr><th scope="row">' + escape(name) + '</th><td>' + employeePhone(row)
+      + '</td>' + (showStatus ? '<td>' + status + '</td>' : '') + '</tr>'
+  ).join('')
+  return '<div class="roster-group"><h3>' + role + '</h3>' + (rows
+    ? '<table><thead><tr><th scope="col">Employee</th><th scope="col">Phone</th>'
+      + (showStatus ? '<th scope="col">Status</th>' : '') + '</tr></thead><tbody>' + rows + '</tbody></table>'
+    : '<p>No employees match.</p>') + '</div>'
+}
+
+async function loadEmployees(url, live, clock) {
   const query = (url.searchParams.get('q') ?? '').trim().slice(0, 120)
+  const terms = query.toLowerCase().split(/\s+/).filter(Boolean)
   const all = url.searchParams.get('status') === 'all'
-  const form = `<main><section class="report roster"><h2>Employee roster</h2>
+  const form = `<main><section class="report roster"><h2>Employee phone roster</h2>
 <form action="/employees"><label for="q">Employee name</label><input id="q" name="q" type="search" value="${escape(query)}" maxlength="120">
 <label for="status">Status</label><select id="status" name="status"><option value="active">Active</option>
-<option value="all"${all ? ' selected' : ''}>All statuses</option></select><button>Show employees</button></form>`
+<option value="all"${all ? ' selected' : ''}>All statuses</option></select><button>Show employees</button>
+<button type="button" id="print-roster">Print roster</button></form><script>${printScript}</script>`
   try {
-    const rows = live ? await fetchEmployeeRows() : []
+    if (!live) return { status: 200, content: form + '<p>Connect WhenToWork to view your employee roster.</p></section></main>' }
+    const start = offsetDay(clock.today, -28)
+    const [rows, shifts] = await Promise.all([
+      fetchEmployeeRows(),
+      fetchRows({ today: offsetDay(start, 1), tomorrow: clock.tomorrow })
+    ])
+    const positions = employeePositions(shifts)
     const employees = rows.map(row => {
       const first = String(row.FIRST_NAME ?? '').trim()
       const last = String(row.LAST_NAME ?? '').trim()
-      return { first, last, name: [first, last].filter(Boolean).join(' ') || 'Unnamed employee', status: employeeStatus(row.STATUS), row }
+      return { first, last, name: [first, last].filter(Boolean).join(' ') || 'Unnamed employee', status: employeeStatus(row.STATUS),
+        roles: positions.get(String(row.W2W_EMPLOYEE_ID)) ?? new Set(), row }
     }).sort((a, b) => a.last.localeCompare(b.last) || a.first.localeCompare(b.first))
-    const active = employees.filter(employee => employee.status === 'Active').length
-    const unverified = employees.filter(employee => employee.status === 'Unverified').length
     const matching = employees.filter(employee =>
-      (all || employee.status === 'Active') && query.toLowerCase().split(/\s+/)
-        .every(term => employee.name.toLowerCase().includes(term))
+      (all || employee.status === 'Active') && terms.every(term => employee.name.toLowerCase().includes(term))
     )
-    const entries = matching.map(({ name, status, row }) => {
-      const [emails, phones] = employeeContacts(row)
-      return '<tr><th scope="row">' + escape(name) + '</th><td>' + emails + '</td><td>' + phones
-        + '</td><td>' + status + '</td></tr>'
-    }).join('')
-    const content = !live ? '<p>Connect WhenToWork to view your employee roster.</p>' : `
-<p>${matching.length} shown · ${active} active · ${employees.length} total${unverified ? ' · ' + unverified + ' with unverified status' : ''}</p>
-${entries ? '<div class="roster-scroll"><table><thead><tr><th scope="col">Employee</th><th scope="col">Email</th><th scope="col">Phone</th><th scope="col">Status</th></tr></thead><tbody>' + entries + '</tbody></table></div>'
-  : '<p>No employees match these filters.</p>'}`
+    const other = matching.filter(employee => !employee.roles.size)
+    const groups = rosterRoles.map(role => rosterGroup(role, matching.filter(employee => employee.roles.has(role)), all)).join('')
+    const content = `<p>Published shift positions · ${start} to ${clock.tomorrow} ET</p>
+<p>${matching.length} ${all ? 'employees' : 'active employees'} shown. Employees can appear in multiple groups.</p>
+${groups}${other.length ? rosterGroup('Other employees', other, all) : ''}`
     return { status: 200, content: form + content + '</section></main>' }
   } catch (error) {
     return { status: 502, content: form + '<p class="error" role="alert">' + escape(error.message) + '</p></section></main>' }
@@ -259,10 +284,19 @@ function page(mode, clock, result, error, reportContent) {
   .report table { width: 100%; border-collapse: collapse; margin-top: 1rem }
   .report th, .report td { border-bottom: 1px solid #ded6d7; padding: .55rem; text-align: left }
   .report th:last-child, .report td:last-child { text-align: right; font-variant-numeric: tabular-nums }
-  .roster-scroll { overflow-x: auto }
   .roster input { font: inherit; padding: .45rem; max-width: 100% }
   .roster td, .roster th { overflow-wrap: anywhere }
+  .roster-group { margin-top: 1.35rem }
+  .roster-group table { margin-top: .45rem }
   .roster td a { display: inline; padding: 0; background: transparent; color: #8f2037; text-decoration: underline }
+  @media print {
+    body { max-width: none; padding: 0; background: white; color: black }
+    body:has(.roster) header, .roster form { display: none }
+    .roster { border: 0; padding: 0 }
+    .roster h3 { break-after: avoid }
+    .roster tr { break-inside: avoid }
+    .roster td a { color: black; text-decoration: none }
+  }
   .week-nav, .week-scroll { margin: 1rem 0 }
   .week-nav form { display: flex; align-items: center; flex-wrap: wrap; gap: .45rem }
   .week-nav input, .week-nav button { font: inherit; padding: .4rem }
@@ -316,10 +350,11 @@ export async function handleRequest(request, response, route) {
     status = 502
     html = page(mode, clock, null, error.message)
   }
+  const printPolicy = url.pathname === '/employees' ? "; script-src 'sha256-" + printScriptHash + "'" : ''
   response.writeHead(status, {
     'Content-Type': 'text/html; charset=utf-8',
     'Cache-Control': 'no-store',
-    'Content-Security-Policy': "default-src 'none'; style-src 'unsafe-inline'; frame-ancestors 'none'; form-action 'self'",
+    'Content-Security-Policy': "default-src 'none'; style-src 'unsafe-inline'; frame-ancestors 'none'; form-action 'self'" + printPolicy,
     'X-Content-Type-Options': 'nosniff'
   }).end(html)
 }
