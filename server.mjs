@@ -209,12 +209,12 @@ function employeePositions(shifts) {
 
 function rosterGroup(role, employees, showStatus) {
   const rows = employees.map(({ name, status, row }) =>
-    '<tr><th scope="row">' + escape(name) + '</th><td>' + employeePhone(row)
-      + '</td>' + (showStatus ? '<td>' + status + '</td>' : '') + '</tr>'
+    '<tr><th scope="row">' + escape(name) + '</th><td class="roster-phone">' + employeePhone(row)
+      + '</td>' + (showStatus ? '<td class="roster-status">' + status + '</td>' : '') + '</tr>'
   ).join('')
   return '<div class="roster-group"><h3>' + role + '</h3>' + (rows
-    ? '<table><thead><tr><th scope="col">Employee</th><th scope="col">Phone</th>'
-      + (showStatus ? '<th scope="col">Status</th>' : '') + '</tr></thead><tbody>' + rows + '</tbody></table>'
+    ? '<table><thead><tr><th scope="col">Employee</th><th scope="col" class="roster-phone">Phone</th>'
+      + (showStatus ? '<th scope="col" class="roster-status">Status</th>' : '') + '</tr></thead><tbody>' + rows + '</tbody></table>'
     : '<p>No employees match.</p>') + '</div>'
 }
 
@@ -288,15 +288,26 @@ function page(mode, clock, result, error, reportContent) {
   .report th, .report td { border-bottom: 1px solid #ded6d7; padding: .55rem; text-align: left }
   .report th:last-child, .report td:last-child { text-align: right; font-variant-numeric: tabular-nums }
   .roster input { font: inherit; padding: .45rem; max-width: 100% }
-  .roster td, .roster th { overflow-wrap: anywhere }
   .roster-group { margin-top: 1.35rem }
-  .roster-group table { margin-top: .45rem }
+  .roster-group table { margin-top: .55rem; table-layout: fixed }
+  .roster-group :is(th, td) { text-align: left; overflow-wrap: anywhere }
+  .roster-group thead { background: #eee4e7; color: #4b1b26 }
+  .roster-group tbody th { font-weight: 500 }
+  .roster-group tbody tr:nth-child(even) { background: #f8f5f5 }
+  .roster-phone { width: 34%; font-variant-numeric: tabular-nums }
+  .roster-status { width: 19% }
   .roster td a { display: inline; padding: 0; background: transparent; color: #8f2037; text-decoration: underline }
+  @page employee-roster { margin: .55in }
   @media print {
-    body { max-width: none; padding: 0; background: white; color: black }
+    body:has(.roster) { page: employee-roster; max-width: none; padding: 0; background: white; color: black }
     body:has(.roster) header, .roster form { display: none }
-    .roster { border: 0; padding: 0 }
-    .roster h3 { break-after: avoid }
+    .roster { border: 0; padding: 0; font-size: 10.5pt }
+    .roster-group { margin-top: 0 }
+    .roster-group + .roster-group { break-before: page }
+    .roster h3 { break-after: avoid; font-size: 15pt; padding-top: .25rem }
+    .roster thead { display: table-header-group; color: black }
+    .roster thead th { border-bottom: 1.5px solid black }
+    .roster-group :is(th, td) { padding: .28rem .45rem; border-bottom: 1px solid #bbb }
     .roster tr { break-inside: avoid }
     .roster td a { color: black; text-decoration: none }
   }
