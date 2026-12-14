@@ -83,7 +83,7 @@ export async function readSalesPdf(bytes, headers, makeRow, amountCents) {
         const sourceRow = `PDF p${pageNumber}!${words[0].text}`
         const row = makeRow(fields, sourceRow)
         if (row) {
-          subtotal += row.cents
+          subtotal += row.cents ?? 0
           result.push(row)
         }
       }

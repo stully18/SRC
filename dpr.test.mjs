@@ -2,7 +2,7 @@ import assert from 'node:assert/strict'
 import test from 'node:test'
 import { readFile } from 'node:fs/promises'
 import ExcelJS from 'exceljs'
-import { parseDpr } from './dpr.mjs'
+import { missingFieldWarnings, parseDpr } from './dpr.mjs'
 
 async function workbook(total = 5) {
   const book = new ExcelJS.Workbook()
@@ -40,4 +40,20 @@ test('PDF DPR reconciles card payments and preserves a guest without a member ID
   assert.equal(rows[0].last_four, '0004')
   assert.equal(rows[2].member, null)
   assert.equal(rows[2].brand, 'Visa')
+})
+
+test('historical rows retain known amounts and leave omitted details blank', async () => {
+  const book = new ExcelJS.Workbook()
+  await book.xlsx.load(await workbook())
+  const sales = book.getWorksheet('Sales (1)')
+  sales.getCell('G8').value = null
+  sales.getCell('H8').value = null
+  sales.getCell('F9').value = null
+  const { rows } = await parseDpr('8 July 2026.xlsx', await book.xlsx.writeBuffer())
+  assert.deepEqual(rows.map(row => [row.cents, row.method, row.rep, row.brand]),
+    [[500, null, null, null], [null, 'N/A', 'JD', null]])
+  assert.deepEqual(missingFieldWarnings(rows), [
+    { row: 'Sales (1)!8', fields: ['payment method', 'rep initials'] },
+    { row: 'Sales (1)!9', fields: ['amount'] }
+  ])
 })

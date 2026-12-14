@@ -64,4 +64,4 @@ Sign into SRC and open **DPR**. Choose the year or month folder and click **Prev
 
 The filename provides the report date. The Excel Sales tab or text-based PDF Sales table provides DPR rows, including zero-dollar entries. Recognized positive card payments also create linked receipt rows. Only the last four card digits are accepted in payment cells. Missing receipt times, batch, sequence, invoice, and card digits are left blank. The Production Log includes historical card entries under their report date. Scanned PDFs need OCR before import. When both formats pass validation for one date, the Excel copy takes precedence.
 
-Apply migrations 002 through 004 before enabling this revision against a fresh database. Each file can be up to 2 MB. Multiple valid copies in the preferred format for one date require selecting the correct copy before importing.
+Apply migrations 002 through 005 before enabling this revision against a fresh database. Each file can be up to 2 MB. Multiple valid copies in the preferred format for one date require selecting the correct copy before importing.

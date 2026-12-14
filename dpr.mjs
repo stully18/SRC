@@ -32,18 +32,33 @@ function salesRow([member, first, last, kind, amount, method, rep], sourceRow) {
     if (amount && amountCents(amount)) throw new Error('Amount has no member details.')
     return null
   }
-  if (!/^no\s*id$/i.test(member) && !/^[A-Za-z0-9][A-Za-z0-9._/-]*$/.test(member)) {
+  if (member && !/^no\s*id$/i.test(member) && !/^[A-Za-z0-9][A-Za-z0-9._/-]*$/.test(member)) {
     throw new Error('Member ID is missing or invalid.')
   }
-  if (![first, last, kind, method].every(Boolean) || !/^[A-Za-z]{1,8}$/.test(rep)) {
-    throw new Error('Name, membership type, payment method, and rep initials are required.')
+  if (rep && !/^[A-Za-z]{1,8}$/.test(rep)) {
+    throw new Error('Rep initials must contain only letters.')
   }
   const payment = /^(Visa|Mastercard|Discover|AMEX|American Express)(?:\s*\((\d{4})\))?$/i.exec(method)
   if ((method.match(/[0-9]/g) ?? []).length > 4) throw new Error('Payment field contains more than four digits.')
-  const cents = !amount && method.toUpperCase() === 'N/A' ? 0 : amountCents(amount)
-  return { member: /^no\s*id$/i.test(member) ? null : member, first, last, kind, method,
-    rep: rep.toUpperCase(), cents, brand: cents > 0 && payment ? brands[payment[1].toLowerCase()] : null,
+  const cents = amount ? amountCents(amount) : null
+  return { member: !member || /^no\s*id$/i.test(member) ? null : member,
+    first: first || null, last: last || null, kind: kind || null, method: method || null,
+    rep: rep ? rep.toUpperCase() : null, cents, brand: cents > 0 && payment ? brands[payment[1].toLowerCase()] : null,
     last_four: payment?.[2] ?? null, source_row: sourceRow }
+}
+
+const previewFields = [
+  ['member', 'member ID'], ['first', 'first name'], ['last', 'last name'],
+  ['kind', 'membership type'], ['method', 'payment method'], ['rep', 'rep initials'],
+  ['cents', 'amount']
+]
+
+export function missingFieldWarnings(rows) {
+  return rows.flatMap(row => {
+    const fields = previewFields.filter(([key]) => row[key] === null).map(([, label]) => label)
+    if (row.brand && !row.last_four) fields.push('card last four')
+    return fields.length ? [{ row: row.source_row, fields }] : []
+  })
 }
 
 export async function parseDpr(name, bytes) {
@@ -79,7 +94,7 @@ export async function parseDpr(name, bytes) {
         else if (member && typeof rawId !== 'string') throw new Error('Member ID must be text or use a zero-padding format.')
         const row = salesRow([member, first, last, kind, amount, method, rep], `${tab.name}!${line}`)
         if (row) {
-          total += row.cents
+          total += row.cents ?? 0
           rows.push(row)
         }
       } catch (error) {
@@ -166,7 +181,13 @@ async function run(commit) {
         if (commit) show(result.date + ' · ' + (result.imported ? result.imported + ' DPR / ' + result.receipts + ' receipt rows added' : 'Already imported or empty'))
         else {
           show(result.date + ' · ' + result.count + ' DPR / ' + result.receipts + ' receipt rows · $' +
-            (result.cents / 100).toFixed(2) + (result.existing ? ' · Already imported' : ''))
+            (result.cents / 100).toFixed(2) + (result.incomplete ? ' · ' + result.incomplete + ' rows with blanks' : '') + (result.existing ? ' · Already imported' : ''))
+          for (const warning of result.warnings) {
+            show(file.name + ' · ' + warning.row + ' · Will leave blank: ' + warning.fields.join(', '))
+          }
+          if (result.incomplete > result.warnings.length) {
+            show(file.name + ' · ' + (result.incomplete - result.warnings.length) + ' more rows with blanks.')
+          }
           const reports = byDate.get(result.date) ?? []
           reports.push({ file, ...result })
           byDate.set(result.date, reports)
@@ -237,8 +258,11 @@ export async function dpr(request, response, form, page) {
       return send(200, { date, ...result })
     }
     const [result] = await sql`SELECT EXISTS(SELECT 1 FROM public.dpr_entries WHERE report_date = ${date}::date) AS existing`
+    const warnings = missingFieldWarnings(rows)
     return send(200, { date, digest, count: rows.length, existing: result.existing,
-      receipts: rows.filter(row => row.brand).length, cents: rows.reduce((sum, row) => sum + row.cents, 0) })
+      receipts: rows.filter(row => row.brand).length,
+      incomplete: warnings.length, warnings: warnings.slice(0, 30),
+      cents: rows.reduce((sum, row) => sum + (row.cents ?? 0), 0) })
   } catch {
     return send(503, { error: 'The DPR database is unavailable.' })
   }
