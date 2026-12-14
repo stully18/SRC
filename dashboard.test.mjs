@@ -16,7 +16,6 @@ test('required receipt fields, exact cents and DST', () => {
   assert.equal(parse({amount:'0.29'}).cents,29)
   const receipt = '2026-11-01T01:30'
   assert.equal(parse({receipt}).receipt.offset,'-04:00')
-  assert.equal(parse({receipt,later:'on'}).receipt.offset,'-05:00')
 })
 
 test('shared-password gate, sign in, sale, daily report, member CSV and logout', async t => {
@@ -37,7 +36,7 @@ test('shared-password gate, sign in, sale, daily report, member CSV and logout',
     return Response.json({fields:names.map((name,i)=>({name,dataTypeID:i<7?25:i===7?23:i===10?20:1184})),
       rows:/INSERT|DELETE/.test(query.query)?[]:[['0012','AB','Visa','0003','01','03','02','1209','2026-03-08 06:59:00+00','2026-03-09 08:10:00+00','9007199254740993']]})
   }
-  for (const path of ['/','/employees','/pay-periods','/history','/production','/production?csv=1','/api/dashboard?_dashboard=production&csv=1','/api/dashboard']) {
+  for (const path of ['/','/employees','/pay-periods','/history','/production','/production?csv=1','/production?suggest=00','/api/dashboard?_dashboard=production&csv=1','/api/dashboard']) {
     assert.match(await (await call(path,'src_session=old')).text(),/name="username"/)
   }
   assert.equal((await call('/production','',fake)).status,401)
@@ -52,6 +51,8 @@ test('shared-password gate, sign in, sale, daily report, member CSV and logout',
   assert.equal(saved.headers.get('location'),'/production?day=2026-03-08')
   assert.deepEqual(queries[0].params,['0012','AB','Visa','0003','01','03','02','1209','2026-03-08T06:59:00Z'])
   const report = await (await call('/production?day=2026-03-08',cookie)).text()
+  assert.match(report,/Mar 8, 2026, 1:59 AM/)
+  assert.doesNotMatch(report, /Second 1 a\.m\.|06:59:00\+00/)
   assert.match(report,/1 sale · <strong>\$12.09/)
   assert.match(queries[1].query,/America\/New_York/)
   const csv = await (await call('/api/dashboard?_dashboard=production&member=0012&csv=1',cookie)).text()
@@ -67,6 +68,10 @@ test('shared-password gate, sign in, sale, daily report, member CSV and logout',
   assert.match(queries[3].query,/DELETE.*WHERE id = \$1::bigint/)
   assert.deepEqual(queries[3].params,['9007199254740993'])
   assert.match((await call('/',cookie,{action:'sign-out'})).headers.get('set-cookie'),/Max-Age=0/)
+  const suggestions = await call('/production?suggest=00',cookie)
+  assert.deepEqual(await suggestions.json(), ['0012'])
+  assert.match(queries[4].query, /strpos.*member_number/)
+  assert.ok(queries[4].params.every(value => value === '00'))
   delete process.env.DASHBOARD_PASSWORD
   assert.equal((await call('/',cookie)).status,503)
 })

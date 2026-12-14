@@ -391,8 +391,8 @@ function page(mode, clock, result, error, reportContent, path, signedIn) {
 </style>
 </head>
 <body>
-<header><div><span class="brand">SRC</span><h1>${path === '/' ? 'Shift board' : 'Staff dashboard'}</h1>
-<p>${mode} · ${clock.today} · ${timeLabel(clock.now, clock.today)} ET</p></div>
+<header><div><span class="brand">SRC</span><h1>${path === '/' ? 'Shift board' : path === '/production' ? 'Production Log' : 'Staff dashboard'}</h1>
+<p>${path === '/production' ? '' : mode + ' · '}${clock.today} · ${timeLabel(clock.now, clock.today)} ET</p></div>
 <div class="board-actions"><nav aria-label="Dashboard">${links}</nav>
 ${path === '/' ? '<a href="/">Refresh</a>' : ''}
 ${signedIn ? '<form method="post"><button name="action" value="sign-out">Sign out</button></form>' : ''}</div></header>

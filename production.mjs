@@ -2,12 +2,43 @@ import { createHash } from 'node:crypto'
 import { Temporal } from '@js-temporal/polyfill'
 import { neon } from '@neondatabase/serverless'
 
-const confirmDelete = `document.addEventListener('submit', event => {
+const pageScript = `document.addEventListener('submit', event => {
   if (event.target.matches('.delete-sale') && !window.confirm('Are you sure you want to delete this transaction?')) {
     event.preventDefault()
   }
-})`
-const scriptHash = createHash('sha256').update(confirmDelete).digest('base64')
+})
+const memberInput = document.querySelector('#member-search')
+if (memberInput) {
+  const suggestions = document.querySelector('#member-suggestions')
+  let timer
+  let request
+  memberInput.addEventListener('input', () => {
+    clearTimeout(timer)
+    request?.abort()
+    suggestions.replaceChildren()
+    const term = memberInput.value.trim()
+    if (!term) return
+    timer = setTimeout(async () => {
+      const pending = new AbortController()
+      request = pending
+      try {
+        const query = new URLSearchParams({ suggest: term })
+        const response = await fetch('/production?' + query, { signal: pending.signal })
+        if (!response.ok) return
+        const matches = await response.json()
+        if (pending.signal.aborted) return
+        for (const match of matches) {
+          const option = document.createElement('option')
+          option.value = match
+          suggestions.append(option)
+        }
+      } catch {
+        // The exact member search remains available.
+      }
+    }, 180)
+  })
+}`
+const scriptHash = createHash('sha256').update(pageScript).digest('base64')
 
 const zone = 'America/New_York'
 const brands = ['Visa', 'Mastercard', 'American Express', 'Discover', 'Other']
@@ -19,6 +50,10 @@ const fields = [
 ]
 const headings = ['Receipt (ET)', 'Saved (ET)', 'Member', 'Rep initials', 'Card', 'Last four', 'Batch', 'Sequence', 'Invoice', 'Amount ($)']
 const dollars = cents => (cents / 100).toFixed(2)
+const displayTime = new Intl.DateTimeFormat('en-US', {
+  timeZone: zone, month: 'short', day: 'numeric', year: 'numeric',
+  hour: 'numeric', minute: '2-digit'
+})
 const eastern = instant => Temporal.Instant.from(instant.toISOString()).toZonedDateTimeISO(zone)
   .toString({ smallestUnit: 'second', timeZoneName: 'never' }).replace('T', ' ')
 
@@ -34,7 +69,7 @@ export function sale(form) {
   const time = get('receipt')
   if (!cents || cents > 2147483647 || !/^\d{4}-\d\d-\d\dT\d\d:\d\d$/.test(time)) throw new RangeError()
   const wall = Temporal.PlainDateTime.from(time)
-  const receipt = wall.toZonedDateTime(zone, { disambiguation: get('later') ? 'later' : 'earlier' })
+  const receipt = wall.toZonedDateTime(zone, { disambiguation: 'earlier' })
   if (!receipt.toPlainDateTime().equals(wall)) throw new RangeError()
   return { member, rep: initials.toUpperCase(), brand, last, batch, sequence, invoice, cents, receipt }
 }
@@ -42,7 +77,7 @@ export function sale(form) {
 export async function production(request, response, url, form, escape, page) {
   const html = (code, content) => response.writeHead(code, {
     'Content-Type': 'text/html; charset=utf-8',
-    'Content-Security-Policy': "default-src 'none'; style-src 'unsafe-inline'; frame-ancestors 'none'; form-action 'self'; script-src 'sha256-" + scriptHash + "'"
+    'Content-Security-Policy': "default-src 'none'; style-src 'unsafe-inline'; frame-ancestors 'none'; form-action 'self'; connect-src 'self'; script-src 'sha256-" + scriptHash + "'"
   }).end(page(content))
   const now = Temporal.Now.zonedDateTimeISO(zone)
   const member = url.searchParams.get('member')?.trim() || ''
@@ -74,6 +109,19 @@ export async function production(request, response, url, form, escape, page) {
       return response.writeHead(303, { Location: '/production?day=' + receipt.toPlainDate().toString() }).end()
     }
     if (request.method !== 'GET') return response.writeHead(405).end()
+    if (url.searchParams.has('suggest')) {
+      const term = url.searchParams.get('suggest').trim()
+      const matches = term && term.length <= 64 ? await sql`
+        SELECT member_number FROM (
+          SELECT DISTINCT member_number FROM public.production_transactions
+          WHERE strpos(lower(member_number), lower(${term})) > 0
+        ) matches
+        ORDER BY (lower(member_number) = lower(${term})) DESC,
+          (strpos(lower(member_number), lower(${term})) = 1) DESC, member_number
+        LIMIT 12` : []
+      return response.writeHead(200, { 'Content-Type': 'application/json; charset=utf-8' })
+        .end(JSON.stringify(matches.map(row => row.member_number)))
+    }
     const filter = member ? sql`member_number = ${member}`
       : sql`transaction_at >= (${day}::date::timestamp AT TIME ZONE 'America/New_York')
         AND transaction_at < ((${day}::date + 1)::timestamp AT TIME ZONE 'America/New_York')`
@@ -89,29 +137,46 @@ export async function production(request, response, url, form, escape, page) {
     const total = rows.reduce((sum, r) => sum + r.sale_amount_cents, 0)
     const time = now.toPlainDateTime().toString({ smallestUnit: 'minute' })
     html(200, `<style>
-      .log section { margin-bottom:1rem } .log h2 { margin:0 }
-      .log form { align-items:end } .log label { display:grid; gap:.35rem; font-size:.9rem; font-weight:600 }
-      .log input,.log select,.log button { padding:.65rem; min-width:0; min-height:2.7rem }
-      .log .sale { display:grid; grid-template-columns:repeat(auto-fit,minmax(min(100%,14rem),1fr)); gap:1rem }
-      .log .fold { display:flex; align-items:center } .log .scroll { overflow:auto; white-space:nowrap }
-    </style><main class="report log"><h2>Production Log</h2><br>
-    <section><h3>New Sale</h3><form class="sale" method="post" action="/production" autocomplete="off">
+      body:has(.log) > header { justify-content:center; text-align:center }
+      body:has(.log) .board-actions, body:has(.log) nav { justify-content:center }
+      .log { text-align:center }
+      .log section { margin:0 auto 1rem; padding:clamp(.85rem, 3vw, 1.5rem) }
+      .log .entry { max-width:53rem }
+      .log form { justify-content:center; align-items:end }
+      .log label { display:grid; gap:.35rem; font-size:.9rem; font-weight:600 }
+      .log input,.log select,.log button { padding:.6rem; min-width:0; min-height:2.7rem }
+      .log input,.log select { text-align:center }
+      .log .sale { display:grid; grid-template-columns:repeat(3,minmax(0,1fr)); gap:1rem }
+      .log .save { grid-column:1/-1; justify-self:center; min-width:10rem }
+      .log .filters { display:flex; flex-wrap:wrap; justify-content:center; align-items:end; gap:.75rem 1.25rem }
+      .log .scroll { overflow:auto }
+      .log th,.log td { text-align:center; padding:.55rem .35rem }
+      .log td { overflow-wrap:anywhere }
+      .log .delete-sale { margin:0 }
+      @media (max-width:620px) {
+        .log .sale { grid-template-columns:repeat(2,minmax(0,1fr)) }
+        .log .receipt { grid-column:1/-1 }
+        .log table { min-width:41rem }
+      }
+    </style><main class="report log">
+    <section class="entry"><h3>New Sale</h3><form class="sale" method="post" action="/production" autocomplete="off">
     ${fields.map(([name,label,attrs]) => `<label>${label}<input required name="${name}" ${attrs || 'maxlength="64"'}></label>`).join('')}
     <label>Card brand<select name="brand" required><option value="">Select brand</option>${brands.map(b => '<option>'+b+'</option>').join('')}</select></label>
-    <label>Receipt time (Eastern)<input type="datetime-local" name="receipt" required value="${time}"></label>
-    <label class="fold"><input type="checkbox" name="later" ${now.hour === 1 && now.offset === '-05:00' ? 'checked' : ''}>Second 1 a.m. after fall clock change</label>
-    <button>Save sale</button></form></section>
+    <label class="receipt">Receipt time (ET)<input type="datetime-local" name="receipt" required value="${time}"></label>
+    <button class="save">Save sale</button></form></section>
     <section><h3>${member ? 'Member '+escape(member)+' · All dates' : 'Daily totals · '+day+' ET'}</h3>
     <p>${rows.length} ${rows.length === 1 ? "sale" : "sales"} · <strong>$${dollars(total)}</strong></p>
-    <form><label>Receipt date<input type="date" name="day" required value="${day}"></label><button>Show day</button></form>
-    <form><label>Exact member number<input name="member" required maxlength="64" value="${escape(member)}"></label><button>Find sales</button>
-    <a href="/production?${escape(query.toString())}&amp;csv=1">Export CSV</a></form>
-    <div class="scroll"><table><thead><tr>${headings.map(h => '<th>'+h+'</th>').join('')}<th>Actions</th></tr></thead>
-    <tbody>${values.map((row, index) => `<tr>${row.map(v => '<td>'+escape(v)+'</td>').join('')}
+    <div class="filters"><form><label>Receipt date<input type="date" name="day" required value="${day}"></label><button>Show day</button></form>
+    <form><label>Member number<input id="member-search" name="member" list="member-suggestions" autocomplete="off" required maxlength="64" value="${escape(member)}"></label>
+    <datalist id="member-suggestions"></datalist><button>Find sales</button>
+    <a href="/production?${escape(query.toString())}&amp;csv=1">Export CSV</a></form></div>
+    <div class="scroll"><table><thead><tr><th>Actions</th>${headings.map(h => '<th>'+h+'</th>').join('')}</tr></thead>
+    <tbody>${values.map((row, index) => `<tr>
     <td><form class="delete-sale" method="post" action="/production?${escape(query.toString())}">
     <input type="hidden" name="id" value="${escape(rows[index].id)}">
-    <button name="action" value="delete-sale">Delete</button></form></td></tr>`).join('')}</tbody></table></div>
-    ${rows.length ? '' : '<p>No sales found.</p>'}</section></main><script>${confirmDelete}</script>`)
+    <button name="action" value="delete-sale">Delete</button></form></td>
+    ${row.map((v, column) => '<td>'+escape(column < 2 ? displayTime.format(column === 0 ? rows[index].transaction_at : rows[index].entered_at) : v)+'</td>').join('')}</tr>`).join('')}</tbody></table></div>
+    ${rows.length ? '' : '<p>No sales found.</p>'}</section></main><script>${pageScript}</script>`)
   } catch {
     html(503, '<p role="alert">Production Log unavailable. Check the log before retrying a sale.</p>')
   }

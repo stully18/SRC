@@ -56,4 +56,4 @@ Migration 001 is applied on jolly-tooth-40477721, branch br-muddy-lake-avm39adn.
 
 For a Vercel preview, configure the shared password and isolated database for Preview. Sign in as src, save a fake receipt, check daily totals and member search, and select Delete. Cancel the first confirmation and verify the receipt remains. Accept the second confirmation and verify it disappears. Confirm signed-out visits and direct API requests cannot read or change the log.
 
-Receipt times default to Eastern time when the page opens. For a repeated fall hour, select the second occurrence if appropriate. Saved time comes from Postgres. Member lookup spans all dates. Import CSV identifier columns as text in spreadsheets to retain leading zeros.
+Receipt times default to Eastern time when the page opens. Saved time comes from Postgres. Member lookup spans all dates. Import CSV identifier columns as text in spreadsheets to retain leading zeros.
