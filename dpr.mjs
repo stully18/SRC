@@ -175,11 +175,20 @@ const preview = document.querySelector('#dpr-preview')
 const save = document.querySelector('#dpr-save')
 const status = document.querySelector('#dpr-progress')
 const list = document.querySelector('#dpr-results')
+const details = document.querySelector('#dpr-details')
+const detailList = document.querySelector('#dpr-file-results')
 let approved = []
-function show(message) {
+function show(message, target = list) {
   const item = document.createElement('li')
   item.textContent = message
-  list.append(item)
+  target.append(item)
+}
+function resetResults() {
+  list.replaceChildren()
+  detailList.replaceChildren()
+  details.hidden = true
+  details.open = false
+  save.textContent = 'Import reports'
 }
 async function send(file, mode, digest = '') {
   const bytes = new Uint8Array(await file.arrayBuffer())
@@ -196,7 +205,7 @@ async function send(file, mode, digest = '') {
 }
 async function run(commit) {
   preview.disabled = save.disabled = chooser.disabled = true
-  list.replaceChildren()
+  resetResults()
   let failed = 0
   try {
     const files = commit ? approved : Array.from(chooser.files)
@@ -204,7 +213,7 @@ async function run(commit) {
     if (!commit) {
       approved = []
       const skipped = chooser.files.length - files.length
-      if (skipped) show(skipped + ' unsupported or temporary files skipped.')
+      if (skipped) show(skipped + ' unsupported or temporary files skipped.', detailList)
     }
     const byDate = new Map()
     const failedWorkbooks = new Set()
@@ -217,12 +226,12 @@ async function run(commit) {
         if (commit) show(result.date + ' · ' + (result.imported ? result.imported + ' DPR / ' + result.receipts + ' receipt rows added' : 'Already imported or empty'))
         else {
           show(file.name + ' · ' + result.count + ' DPR / ' + result.receipts + ' receipt rows · $' +
-            (result.cents / 100).toFixed(2) + (result.incomplete ? ' · ' + result.incomplete + ' rows with blanks' : '') + (result.existing ? ' · Already imported' : ''))
+            (result.cents / 100).toFixed(2) + (result.incomplete ? ' · ' + result.incomplete + ' rows with blanks' : ''), detailList)
           for (const warning of result.warnings) {
-            show(file.name + ' · ' + warning.row + ' · Will leave blank: ' + warning.fields.join(', '))
+            show(file.name + ' · ' + warning.row + ' · Will leave blank: ' + warning.fields.join(', '), detailList)
           }
           if (result.incomplete > result.warnings.length) {
-            show(file.name + ' · ' + (result.incomplete - result.warnings.length) + ' more rows with blanks.')
+            show(file.name + ' · ' + (result.incomplete - result.warnings.length) + ' more rows with blanks.', detailList)
           }
           const reports = byDate.get(result.date) ?? []
           reports.push({ file, ...result })
@@ -239,12 +248,12 @@ async function run(commit) {
     const repeatedReports = new Set()
     if (!commit) for (const group of repeatedSalesSections([...byDate.values()].flat())) {
       const exact = group.every(({ section }) => section.fingerprint === group[0].section.fingerprint)
-      show(exact ? 'Repeated Sales section across dates' : 'Matching nonzero Sales rows across dates')
+      show(exact ? 'Repeated Sales section across dates' : 'Matching nonzero Sales rows across dates', detailList)
       for (const { report, section } of group) {
         repeatedReports.add(report)
         const folder = report.file.webkitRelativePath || report.file.name
         show(folder + ' · ' + section.label + ' · ' + section.count + ' DPR rows · $' +
-          (section.cents / 100).toFixed(2) + ' · ' + section.paymentCount + ' nonzero rows')
+          (section.cents / 100).toFixed(2) + ' · ' + section.paymentCount + ' nonzero rows', detailList)
       }
     }
     if (!commit) for (const [date, entries] of byDate) {
@@ -259,7 +268,7 @@ async function run(commit) {
       const report = preferred[0]
       if (workbooks.length) for (const pdf of entries.filter(entry => /[.]pdf$/i.test(entry.file.name))) {
         if (report.fingerprint === pdf.fingerprint) {
-          show(date + ' · PDF matches Excel. Only Excel will be used.')
+          show(date + ' · PDF matches Excel.', detailList)
           continue
         }
         const differences = []
@@ -267,21 +276,22 @@ async function run(commit) {
         if (report.receipts !== pdf.receipts) differences.push('card receipt count')
         if (report.cents !== pdf.cents) differences.push('total amount')
         show(date + ' · PDF differs from Excel (' + (differences.join(', ') || 'row details') +
-          '). Only Excel will be used.')
+          '). Excel takes precedence.', detailList)
       }
       for (const entry of entries.filter(entry => repeatedReports.has(entry) && entry.sections.length > 1)) {
         for (const section of entry.sections) show(entry.file.name + ' · ' + section.label + ' subtotal · $' +
-          (section.cents / 100).toFixed(2) + ' · ' + section.count + ' DPR rows')
+          (section.cents / 100).toFixed(2) + ' · ' + section.count + ' DPR rows', detailList)
       }
       if (report.existing) show(date + ' · Already imported.')
       else if (!report.count) show(date + ' · Reconciled with no DPR rows.')
       else if (repeatedReports.has(report)) {
         failed++
-        show(date + ' · Held for review because the selected report contains Sales rows repeated on another date.')
+        show(date + ' · Held for review because the selected report contains Sales rows repeated on another date. Excluded from import.')
       }
       else {
         approved.push(report)
-        show(date + ' · Ready to import from ' + report.file.name)
+        show(date + ' · Ready to import from ' + report.file.name + ' · ' + report.count + ' DPR rows · $' +
+          (report.cents / 100).toFixed(2))
       }
     }
     if (!commit) for (const date of failedWorkbooks) show(date + ' · Held for review because Excel failed validation.')
@@ -289,11 +299,13 @@ async function run(commit) {
     status.textContent = commit ? 'Import finished. ' + failed + ' files failed.'
       : approved.length + ' reports ready to import. ' + failed + ' issues.'
   } finally {
+    details.hidden = !detailList.childElementCount
+    if (approved.length) save.textContent = 'Import ' + approved.length + ' ready reports'
     chooser.disabled = preview.disabled = false
     save.disabled = approved.length === 0
   }
 }
-chooser.addEventListener('change', () => { approved = []; save.disabled = true; list.replaceChildren(); status.textContent = '' })
+chooser.addEventListener('change', () => { approved = []; save.disabled = true; resetResults(); status.textContent = '' })
 preview.addEventListener('click', () => run(false))
 save.addEventListener('click', () => {
   if (window.confirm('Import ' + approved.length + ' reports into Neon?')) run(true)
@@ -309,8 +321,12 @@ export async function dpr(request, response, form, page) {
     }).end(page(`<section class="report"><h2>Import DPR reports</h2>
       <p>Choose a month or year folder. The report date comes from the Excel or PDF filename.</p>
       <p><label>Report folder <input id="dpr-folder" type="file" webkitdirectory multiple></label></p>
+      <p>Only dates marked Ready to import will be added. Dates held for review are skipped.</p>
       <p><button id="dpr-preview">Preview</button> <button id="dpr-save" disabled>Import reports</button></p>
       <p id="dpr-progress" role="status"></p><ul id="dpr-results"></ul>
+      <details id="dpr-details" hidden><summary>File totals, duplicate matches, and field warnings</summary>
+        <ul id="dpr-file-results"></ul>
+      </details>
       </section><script>${script}</script>`))
   }
   const send = (status, data) => response.writeHead(status, { 'Content-Type': 'application/json; charset=utf-8' }).end(JSON.stringify(data))
