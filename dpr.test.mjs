@@ -2,7 +2,7 @@ import assert from 'node:assert/strict'
 import test from 'node:test'
 import { readFile } from 'node:fs/promises'
 import ExcelJS from 'exceljs'
-import { missingFieldWarnings, parseDpr, repeatedSalesSections, reportFingerprint, summarizeSalesSections } from './dpr.mjs'
+import { missingFieldWarnings, parseDpr, repeatedSalesSections, reportFingerprint, summarizeSalesSections, supplementalPdfSections } from './dpr.mjs'
 
 async function workbook(total = 5) {
   const book = new ExcelJS.Workbook()
@@ -29,6 +29,20 @@ test('DPR uses filename date and preserves zero-padded IDs and card digits', asy
 test('DPR rejects skipped totals and impossible dates', async () => {
   await assert.rejects(parseDpr('8 October 2026.xlsx', await workbook(6)), /Sheet total and row amounts differ/)
   await assert.rejects(parseDpr('31 September 2026.xlsx', await workbook()), /Invalid filename date/)
+})
+
+test('DPR retains free undergraduate and waived guest entries with no card receipts', async () => {
+  const book = new ExcelJS.Workbook()
+  await book.xlsx.load(await workbook())
+  const sales = book.getWorksheet('Sales (1)')
+  sales.getCell('E9').value = 'Undergraduate'
+  sales.getRow(10).values = [3, null, 'Test', 'Guest', 'Guest', '0 (Waived)', 'N/A', 'JD']
+  const { rows } = await parseDpr('22 November 2026.xlsx', await book.xlsx.writeBuffer())
+  assert.deepEqual(rows.slice(1).map(row => [row.kind, row.member, row.cents, row.brand]), [
+    ['Undergraduate', '00456', 0, null], ['Guest', null, 0, null]
+  ])
+  sales.getCell('F10').value = '5 (Waived)'
+  await assert.rejects(parseDpr('22 November 2026.xlsx', await book.xlsx.writeBuffer()), /Amount is missing or invalid/)
 })
 
 
@@ -87,4 +101,19 @@ test('repeat detection finds carried-over sections and ignores same-date copies 
   assert.deepEqual(group.map(({ report, section }) => [report.date, section.label, section.count]), [
     ['2026-11-07', 'Sales (2)', 3], ['2026-11-07', 'PDF p2', 3], ['2026-11-12', 'Sales (2)', 2]
   ])
+})
+
+test('a PDF can supplement a fully repeated workbook only with a distinct page', () => {
+  const row = { member: '00123', first: 'Test', last: 'Member', kind: 'Guest', cents: 500,
+    method: 'Visa (0004)', rep: 'NV', source_row: 'Sales (2)!8' }
+  const second = { ...row, member: '00456', cents: 250, source_row: 'Sales (2)!9' }
+  const workbook = { sections: summarizeSalesSections([row, second]) }
+  const repeatedRows = [row, second].map((entry, index) => ({ ...entry, source_row: 'PDF p2!' + index }))
+  const separate = { ...row, member: '00789', source_row: 'PDF p1!1' }
+  const pdf = { sections: summarizeSalesSections([separate, ...repeatedRows]) }
+  const repeated = new Map([[workbook, new Set(['Sales (2)'])], [pdf, new Set(['PDF p2'])]])
+  assert.deepEqual(supplementalPdfSections(workbook, pdf, repeated).map(section => section.label), ['PDF p1'])
+  pdf.sections = summarizeSalesSections([{ ...separate, member: row.member, rep: 'AB' }, ...repeatedRows])
+  assert.deepEqual(supplementalPdfSections(workbook, pdf, repeated), [])
+  assert.deepEqual(supplementalPdfSections(workbook, pdf, new Map()), [])
 })

@@ -29,6 +29,7 @@ function amountCents(value) {
 
 function salesRow([member, first, last, kind, amount, method, rep], sourceRow) {
   if (amount === '$') amount = ''
+  if (/^\$?0(?:\.00)?\s*\(waived\)$/i.test(amount)) amount = '0'
   if (![member, first, last, kind, method, rep].some(Boolean)) {
     if (amount && amountCents(amount)) throw new Error('Amount has no member details.')
     return null
@@ -143,15 +144,18 @@ export function reportFingerprint(rows) {
   return createHash('sha256').update(JSON.stringify(normalized)).digest('hex')
 }
 
+const salesSection = row => row.source_row.slice(0, row.source_row.lastIndexOf('!'))
+
 export function summarizeSalesSections(rows) {
-  const sections = Map.groupBy(rows, row => row.source_row.slice(0, row.source_row.lastIndexOf('!')))
+  const sections = Map.groupBy(rows, salesSection)
   return Array.from(sections, ([label, entries]) => {
     const payments = entries.filter(row => row.cents !== null && row.cents !== 0)
     return {
       label, count: entries.length, cents: entries.reduce((sum, row) => sum + (row.cents ?? 0), 0),
       fingerprint: reportFingerprint(entries),
       paymentCount: payments.length,
-      paymentFingerprint: payments.length >= 2 ? reportFingerprint(payments) : null
+      paymentFingerprint: payments.length >= 2 ? reportFingerprint(payments) : null,
+      rowKeys: entries.map(row => reportFingerprint([{ ...row, method: null, rep: null }]))
     }
   })
 }
@@ -166,10 +170,34 @@ export function repeatedSalesSections(reports) {
   return [...groups.values()].filter(group => new Set(group.map(({ report }) => report.date)).size > 1)
 }
 
+export function supplementalPdfSections(workbook, pdf, repeated) {
+  const workbookRepeats = repeated.get(workbook)
+  const pdfRepeats = repeated.get(pdf)
+  if (!workbookRepeats || !pdfRepeats || workbookRepeats.size !== workbook.sections.length) return []
+  const shared = workbook.sections.some(sheet => pdf.sections.some(page => pdfRepeats.has(page.label) &&
+    (sheet.fingerprint === page.fingerprint ||
+      (sheet.paymentFingerprint && sheet.paymentFingerprint === page.paymentFingerprint))))
+  if (!shared) return []
+  const seen = new Set([
+    ...workbook.sections.flatMap(section => section.rowKeys),
+    ...pdf.sections.filter(section => pdfRepeats.has(section.label)).flatMap(section => section.rowKeys)
+  ])
+  const selected = []
+  for (const page of pdf.sections.filter(section => !pdfRepeats.has(section.label))) {
+    for (const key of page.rowKeys) {
+      if (seen.has(key)) return []
+      seen.add(key)
+    }
+    selected.push(page)
+  }
+  return selected
+}
+
 const script = `
 const months = ${JSON.stringify(months)}
 const reportDate = ${reportDate.toString()}
 const repeatedSalesSections = ${repeatedSalesSections.toString()}
+const supplementalPdfSections = ${supplementalPdfSections.toString()}
 const chooser = document.querySelector('#dpr-folder')
 const preview = document.querySelector('#dpr-preview')
 const save = document.querySelector('#dpr-save')
@@ -190,13 +218,13 @@ function resetResults() {
   details.open = false
   save.textContent = 'Import reports'
 }
-async function send(file, mode, digest = '') {
+async function send(file, mode, digest = '', sections = []) {
   const bytes = new Uint8Array(await file.arrayBuffer())
   let binary = ''
   for (let i = 0; i < bytes.length; i += 16384) binary += String.fromCharCode(...bytes.subarray(i, i + 16384))
   const workbook = btoa(binary).replaceAll('+', '-').replaceAll('/', '_').replaceAll('=', '')
   const response = await fetch('/dpr', { method: 'POST', body: new URLSearchParams({
-    mode, name: file.name, workbook, digest
+    mode, name: file.name, workbook, digest, sections: sections.join(',')
   }) })
   if (!response.headers.get('content-type')?.includes('application/json')) throw new Error('Request failed. Check that you are still signed in.')
   const data = await response.json()
@@ -222,7 +250,7 @@ async function run(commit) {
       status.textContent = (commit ? 'Importing ' : 'Checking ') + (index + 1) + ' of ' + files.length
       try {
         if (file.size > 2 * 1024 * 1024) throw new Error('Workbook exceeds 2 MB.')
-        const result = await send(file, commit ? 'import' : 'preview', entry.digest)
+        const result = await send(file, commit ? 'import' : 'preview', entry.digest, entry.selectedSections)
         if (commit) show(result.date + ' · ' + (result.imported ? result.imported + ' DPR / ' + result.receipts + ' receipt rows added' : 'Already imported or empty'))
         else {
           show(file.name + ' · ' + result.count + ' DPR / ' + result.receipts + ' receipt rows · $' +
@@ -245,12 +273,13 @@ async function run(commit) {
         show(file.name + ' · ' + error.message)
       }
     }
-    const repeatedReports = new Set()
+    const repeatedReports = new Map()
     if (!commit) for (const group of repeatedSalesSections([...byDate.values()].flat())) {
       const exact = group.every(({ section }) => section.fingerprint === group[0].section.fingerprint)
       show(exact ? 'Repeated Sales section across dates' : 'Matching nonzero Sales rows across dates', detailList)
       for (const { report, section } of group) {
-        repeatedReports.add(report)
+        if (!repeatedReports.has(report)) repeatedReports.set(report, new Set())
+        repeatedReports.get(report).add(section.label)
         const folder = report.file.webkitRelativePath || report.file.name
         show(folder + ' · ' + section.label + ' · ' + section.count + ' DPR rows · $' +
           (section.cents / 100).toFixed(2) + ' · ' + section.paymentCount + ' nonzero rows', detailList)
@@ -285,6 +314,20 @@ async function run(commit) {
       if (report.existing) show(date + ' · Already imported.')
       else if (!report.count) show(date + ' · Reconciled with no DPR rows.')
       else if (repeatedReports.has(report)) {
+        const pdfs = entries.filter(entry => /[.]pdf$/i.test(entry.file.name))
+        if (workbooks.length && pdfs.length === 1) {
+          const [pdf] = pdfs
+          const sections = supplementalPdfSections(report, pdf, repeatedReports)
+          if (sections.length) {
+            approved.push({ ...pdf, selectedSections: sections.map(section => section.label) })
+            const count = sections.reduce((sum, section) => sum + section.count, 0)
+            const cents = sections.reduce((sum, section) => sum + section.cents, 0)
+            show(date + ' · Ready to import ' + sections.map(section => section.label).join(', ') + ' from ' +
+              pdf.file.name + ' · ' + count + (count === 1 ? ' DPR row' : ' DPR rows') + ' · $' +
+              (cents / 100).toFixed(2) + ' · Repeated sections excluded. This date will be marked imported.')
+            continue
+          }
+        }
         failed++
         show(date + ' · Held for review because the selected report contains Sales rows repeated on another date. Excluded from import.')
       }
@@ -343,10 +386,20 @@ export async function dpr(request, response, form, page) {
   let parsed
   try { parsed = await parseDpr(name, bytes) } catch (error) { return send(422, { error: error.message }) }
   const { date, rows } = parsed
+  const sections = form.get('sections') || ''
+  const selected = sections ? new Set(sections.split(',')) : null
+  let importRows = rows
+  if (mode === 'import' && selected) {
+    const available = new Set(rows.map(salesSection))
+    if (!/\.pdf$/i.test(name) || [...selected].some(label => !available.has(label))) {
+      return send(400, { error: 'Invalid PDF page selection. Preview the folder again.' })
+    }
+    importRows = rows.filter(row => selected.has(salesSection(row)))
+  }
   try {
     const sql = neon(process.env.DATABASE_URL)
     if (mode === 'import') {
-      const [, [result]] = await importReport(sql, name, date, rows)
+      const [, [result]] = await importReport(sql, name, date, importRows)
       return send(200, { date, ...result })
     }
     const [result] = await sql`SELECT EXISTS(SELECT 1 FROM public.dpr_entries WHERE report_date = ${date}::date) AS existing`
