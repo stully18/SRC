@@ -45,9 +45,14 @@ export function scheduledHours(rows, { start, end }) {
     const hours = duration && Number.isFinite(Number(duration)) && Number(duration) >= 0
       ? Number(duration) * (overlap / (to - from))
       : overlap / 3_600_000
-    const total = employees.get(employee) ?? { name: shift.name, hours: 0 }
+    const total = employees.get(employee) ?? { name: shift.name, hours: 0, shifts: [] }
     total.hours += hours
+    total.shifts.push({ ...shift, hours })
     employees.set(employee, total)
+  }
+
+  for (const employee of employees.values()) {
+    employee.shifts.sort((a, b) => a.start.localeCompare(b.start))
   }
 
   return { employees: [...employees.values()].sort((a, b) => a.name.localeCompare(b.name)), skipped }

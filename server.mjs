@@ -132,21 +132,30 @@ async function loadHistory(url, live, clock) {
 const payPeriodScript = "document.getElementById('period').addEventListener('change', event => event.target.form.requestSubmit())"
 const payPeriodScriptHash = createHash('sha256').update(payPeriodScript).digest('base64')
 
+function payPeriodShift(shift) {
+  const day = shift.start.slice(0, 10)
+  return `<li><div><strong>${day} · ${escape(shift.role)}</strong>
+<small>${timeLabel(shift.start, day)}–${timeLabel(shift.end, day)}</small></div>
+<span>${shift.hours.toFixed(2)} h</span></li>`
+}
+
 function payPeriodReport(number, report) {
   const options = Array.from({ length: 26 }, (_, index) => {
     const value = index + 1
     const { start, end } = payPeriod(value)
     return `<option value="${value}"${value === number ? ' selected' : ''}>${value} · ${start} to ${end}</option>`
   }).join('')
-  const rows = report?.employees.map(({ name, hours }) =>
-    '<tr><th scope="row">' + escape(name) + '</th><td>' + hours.toFixed(2) + '</td></tr>'
-  ).join('')
+  const rows = report?.employees.map(({ name, hours, shifts }) => `
+<tr><th scope="row">${escape(name)}</th><td><details class="pay-breakdown">
+<summary aria-label="${hours.toFixed(2)} hours for ${escape(name)}, shift breakdown">${hours.toFixed(2)}</summary>
+<ul aria-label="Shifts in this total">${shifts.map(payPeriodShift).join('')}</ul>
+</details></td></tr>`).join('')
   const total = report?.employees.reduce((sum, worker) => sum + worker.hours, 0)
   return `<main><section class="report"><h2>2027 student pay periods</h2>
 <form action="/pay-periods"><label for="period">Pay period</label>
 <select id="period" name="period">${options}</select><button type="submit">Refresh hours</button></form>
 <script>${payPeriodScript}</script>
-<p>Published scheduled hours (ET). Use approved time entries for payroll.</p>
+<p>Published scheduled hours (ET). Select a worker’s hours to see the shifts in their total. Use approved time entries for payroll.</p>
 ${report?.skipped ? '<p role="status">' + report.skipped + ' unreadable or unidentified published shifts were excluded.</p>' : ''}
 ${rows ? `<table><thead><tr><th scope="col">Worker</th><th scope="col">Hours</th></tr></thead>
 <tbody>${rows}</tbody><tfoot><tr><th scope="row">Total · ${report.employees.length} workers</th><td>${total.toFixed(2)}</td></tr></tfoot></table>`
@@ -293,6 +302,10 @@ function page(mode, clock, result, error, reportContent) {
   .report table { width: 100%; border-collapse: collapse; margin-top: 1rem }
   .report th, .report td { border-bottom: 1px solid #ded6d7; padding: .55rem; text-align: left }
   .report th:last-child, .report td:last-child { text-align: right; font-variant-numeric: tabular-nums }
+  .report th, .report td { vertical-align: top }
+  .pay-breakdown summary { cursor: pointer; color: #8f2037; text-decoration: underline; padding: .15rem 0 }
+  .pay-breakdown li { text-align: left; font-size: .875rem }
+  .pay-breakdown li span { white-space: nowrap }
   .roster input { font: inherit; padding: .45rem; max-width: 100% }
   .roster-group { margin-top: 1.35rem }
   .roster-group table { margin-top: .55rem; table-layout: fixed }
