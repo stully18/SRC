@@ -6,6 +6,7 @@ import { payPeriod, scheduledHours } from './pay-period.mjs'
 import { theme } from './theme.mjs'
 import { dpr } from './dpr.mjs'
 import { production } from './production.mjs'
+import { navScript, policy, register, scriptTag } from './shell.mjs'
 
 const escape = value => String(value).replace(/[&<>"']/g, char => ({
   '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;'
@@ -157,8 +158,7 @@ async function loadHistory(url, live, clock) {
   }
 }
 
-const payPeriodScript = "document.getElementById('period').addEventListener('change', event => event.target.form.requestSubmit())"
-const payPeriodScriptHash = createHash('sha256').update(payPeriodScript).digest('base64')
+const payPeriodScript = register("document.getElementById('period').addEventListener('change', event => event.target.form.requestSubmit())")
 
 function payPeriodShift(shift) {
   const day = shift.start.slice(0, 10)
@@ -182,7 +182,7 @@ function payPeriodReport(number, report) {
   return `<main><section class="report"><h2>2027 student pay periods</h2>
 <form action="/pay-periods"><label for="period">Pay period</label>
 <select id="period" name="period">${options}</select><button type="submit">Refresh hours</button></form>
-<script>${payPeriodScript}</script>
+${scriptTag(payPeriodScript)}
 <p>Published scheduled hours (ET). Select a worker’s hours to see the shifts in their total. Use approved time entries for payroll.</p>
 ${report?.skipped ? '<p role="status">' + report.skipped + ' unreadable or unidentified published shifts were excluded.</p>' : ''}
 ${rows ? `<table><thead><tr><th scope="col">Worker</th><th scope="col">Hours</th></tr></thead>
@@ -232,8 +232,7 @@ function employeePhone(row) {
 }
 
 const rosterRoles = ['CSR', 'MOD', 'Official', 'Graduate Assistant', 'Lifeguard']
-const printScript = "document.getElementById('print-roster').addEventListener('click', () => window.print())"
-const printScriptHash = createHash('sha256').update(printScript).digest('base64')
+const printScript = register("document.getElementById('print-roster').addEventListener('click', () => window.print())")
 
 function employeePositions(shifts) {
   const positions = new Map()
@@ -269,7 +268,7 @@ async function loadEmployees(url, live, clock) {
 <form action="/employees"><label for="q">Employee name</label><input id="q" name="q" type="search" value="${escape(query)}" maxlength="120">
 <label for="status">Status</label><select id="status" name="status"><option value="active">Active</option>
 <option value="all"${all ? ' selected' : ''}>All statuses</option></select><button>Show employees</button>
-<button type="button" id="print-roster">Print roster</button></form><script>${printScript}</script>`
+<button type="button" id="print-roster">Print roster</button></form>${scriptTag(printScript)}`
   try {
     if (!live) return { status: 200, content: form + '<p>Connect WhenToWork to view your employee roster.</p></section></main>' }
     const start = offsetDay(clock.today, -28)
@@ -302,23 +301,39 @@ function page(mode, clock, result, error, reportContent, path, signedIn) {
   const links = [
     ['/', 'Shift board'], ['/history', 'Schedule history'],
     ['/pay-periods', 'Pay periods'], ['/employees', 'Employees'], ['/production', 'Production Log'], ['/dpr', 'DPR']
-  ].map(([href, label]) => `<a href="${href}"${path === href ? ' aria-current="page"' : ''}>${label}</a>`).join('')
+  ]
+  const title = links.find(([href]) => href === path)?.[1] ?? 'Staff dashboard'
+  const nav = links.map(([href, label]) => `<a href="${href}" data-swap${path === href ? ' aria-current="page"' : ''}>${label}</a>`).join('')
   return `<!doctype html>
 <html lang="en">
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
-<title>SRC Shift Board</title>
+<title>${title} · SRC</title>
 <style>${theme}
-  body { max-width: 69rem; margin: auto; padding: clamp(1rem, 4vw, 3rem) }
-  header { display: flex; justify-content: space-between; align-items: center; gap: 1rem; flex-wrap: wrap; border-bottom: 1px solid var(--line); padding-bottom: 1.25rem; margin-bottom: 1.5rem }
+  html { scrollbar-gutter: stable }
+  body { max-width: 80rem; margin: auto; padding: 0 clamp(1rem, 4vw, 3rem) clamp(1rem, 4vw, 3rem) }
+  header { display: flex; align-items: center; gap: .6rem 1.25rem; flex-wrap: wrap; padding: .85rem 0; margin-bottom: 1.5rem; border-bottom: 1px solid var(--line); background: var(--canvas) }
+  @media (min-width: 700px) { header { position: sticky; top: 0; z-index: 10 } }
+  header nav { flex: 1; justify-content: center; gap: .4rem }
+  header form { margin: 0 }
+  .page-head { text-align: center; margin-bottom: 1.5rem }
+  .page-head a { margin-top: .9rem }
+  #view { transition: opacity 120ms ease }
+  #view[aria-busy="true"] { opacity: .55; pointer-events: none }
+  #view h1:focus { outline: none }
+  @media (prefers-reduced-motion: reduce) { #view { transition: none } }
   h1 { font-size: clamp(2rem, 5vw, 3rem); letter-spacing: -.055em; line-height: 1.1; margin: 0 }
   p { color: var(--muted); line-height: 1.5; margin: .7rem 0 0 }
   a { display: inline-block; padding: .6rem .9rem; color: white; background: var(--accent); border-radius: .4rem; text-decoration: none }
-  .brand { display: inline-grid; place-items: center; padding: .3rem .55rem; border-radius: .5rem; background: var(--accent); color: var(--surface); font-weight: 750; font-size: .875rem; margin-bottom: .6rem }
-  header nav a, header button { color: var(--accent-dark); background: transparent; font-weight: 650; font-size: .875rem; padding: .55rem .7rem }
+  .brand { display: inline-grid; place-items: center; padding: .3rem .55rem; border-radius: .5rem; background: var(--accent); color: var(--surface); font-weight: 750; font-size: .875rem }
+  header nav a, header button { display: inline-flex; align-items: center; min-height: 2.5rem; color: var(--accent-dark); background: transparent; font-weight: 650; font-size: .875rem; padding: 0 .8rem }
   header button:hover, header nav a:hover, header nav [aria-current] { background: var(--accent-wash); color: var(--accent-dark) }
-  .board-actions { display: flex; align-items: center; gap: .4rem; flex-wrap: wrap }
+  @media (max-width: 699px) {
+    header { justify-content: space-between }
+    header nav { order: 3; flex: 1 1 100%; display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: .3rem }
+    header nav a { justify-content: center; text-align: center; padding: 0 .3rem; line-height: 1.2 }
+  }
   .shift-group + .shift-group { margin-top: 2rem }
   .shift-group h2 { margin: 0 0 .65rem }
   .shift-grid { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 1rem }
@@ -355,7 +370,7 @@ function page(mode, clock, result, error, reportContent, path, signedIn) {
   @page employee-roster { margin: .55in }
   @media print {
     body:has(.roster) { page: employee-roster; max-width: none; padding: 0; background: white; color: black }
-    body:has(.roster) header, .roster form { display: none }
+    body:has(.roster) :is(header, .page-head), .roster form { display: none }
     .roster { border: 0; padding: 0; font-size: 10.5pt }
     .roster-group { margin-top: 0 }
     .roster-group + .roster-group { break-before: page }
@@ -392,13 +407,16 @@ function page(mode, clock, result, error, reportContent, path, signedIn) {
 </style>
 </head>
 <body>
-<header><div><span class="brand">SRC</span><h1>${path === '/' ? 'Shift board' : path === '/production' ? 'Production Log' : path === '/dpr' ? 'DPR' : 'Staff dashboard'}</h1>
-<p>${path === '/production' ? '' : mode + ' · '}${clock.today} · ${timeLabel(clock.now, clock.today)} ET</p></div>
-<div class="board-actions"><nav aria-label="Dashboard">${links}</nav>
-${path === '/' ? '<a href="/">Refresh</a>' : ''}
-${signedIn ? '<form method="post"><button name="action" value="sign-out">Sign out</button></form>' : ''}</div></header>
+<header><span class="brand">SRC</span><nav aria-label="Dashboard">${nav}</nav>
+${signedIn ? '<form method="post"><button name="action" value="sign-out">Sign out</button></form>' : ''}</header>
+<div id="view">
+<div class="page-head"><h1 tabindex="-1">${title}</h1>
+<p>${path === '/production' ? '' : mode + ' · '}${clock.today} · ${timeLabel(clock.now, clock.today)} ET</p>
+${path === '/' ? '<a href="/" data-swap>Refresh</a>' : ''}</div>
 ${reportContent ?? (error ? '<p class="error" role="alert">' + escape(error) + '</p>' : groupedBoard(result.shifts, clock))}
 ${result?.skipped ? '<p role="status">' + result.skipped + ' published shifts could not be displayed because their dates or times were unreadable.</p>' : ''}
+</div>
+${scriptTag(navScript)}
 </body>
 </html>`
 }
@@ -438,13 +456,10 @@ export async function handleRequest(request, response, route, form) {
     status = 502
     html = page(mode, clock, null, error.message, null, url.pathname, signedIn)
   }
-  const scriptHash = url.pathname === '/employees' ? printScriptHash
-    : url.pathname === '/pay-periods' ? payPeriodScriptHash : ''
-  const scriptPolicy = scriptHash ? "; script-src 'sha256-" + scriptHash + "'" : ''
   response.writeHead(status, {
     'Content-Type': 'text/html; charset=utf-8',
     'Cache-Control': 'no-store',
-    'Content-Security-Policy': "default-src 'none'; style-src 'unsafe-inline'; frame-ancestors 'none'; form-action 'self'" + scriptPolicy,
+    'Content-Security-Policy': policy(),
     'X-Content-Type-Options': 'nosniff'
   }).end(html)
 }

@@ -1,8 +1,8 @@
-import { createHash } from 'node:crypto'
 import { Temporal } from '@js-temporal/polyfill'
 import { neon } from '@neondatabase/serverless'
+import { policy, register, scriptTag } from './shell.mjs'
 
-const pageScript = `const membership = document.querySelector('#membership-type')
+const pageScript = register(`const membership = document.querySelector('#membership-type')
 if (membership) {
   const payment = document.querySelector('#payment-fields')
   const notice = document.querySelector('#free-entry')
@@ -28,7 +28,7 @@ const activityDate = document.querySelector('#activity-date')
 activityDate?.addEventListener('change', () => {
   if (activityDate.value && activityDate.validity.valid) activityDate.form.requestSubmit()
 })
-document.addEventListener('submit', event => {
+document.querySelector('.log')?.addEventListener('submit', event => {
   if (event.target.matches('.delete-sale') && !window.confirm(event.target.dataset.confirm)) {
     event.preventDefault()
   }
@@ -63,8 +63,7 @@ if (memberInput) {
       }
     }, 180)
   })
-}`
-const scriptHash = createHash('sha256').update(pageScript).digest('base64')
+}`)
 
 const zone = 'America/New_York'
 const brands = ['Visa', 'Mastercard', 'American Express', 'Discover', 'Other']
@@ -163,7 +162,7 @@ export function sale(form) {
 export async function production(request, response, url, form, escape, page) {
   const html = (code, content) => response.writeHead(code, {
     'Content-Type': 'text/html; charset=utf-8',
-    'Content-Security-Policy': "default-src 'none'; style-src 'unsafe-inline'; frame-ancestors 'none'; form-action 'self'; connect-src 'self'; script-src 'sha256-" + scriptHash + "'"
+    'Content-Security-Policy': policy()
   }).end(page(content))
   const now = Temporal.Now.zonedDateTimeISO(zone)
   const member = url.searchParams.get('member')?.trim() || ''
@@ -278,9 +277,6 @@ export async function production(request, response, url, form, escape, page) {
       const bar = (value, max) => '<span class="bar" aria-hidden="true"><i style="width:' + Math.max(0, Math.round(value / max * 100)) + '%"></i></span>'
       const kpi = (label, value) => '<div class="kpi"><dt>' + label + '</dt><dd>' + value + '</dd></div>'
       return html(200, `<style>
-        body:has(.log) { max-width:90rem }
-        body:has(.log) > header { justify-content:center; text-align:center }
-        body:has(.log) .board-actions, body:has(.log) nav { justify-content:center }
         .log { text-align:center }
         .log section { margin:0 auto 1rem; padding:clamp(1rem, 3vw, 1.75rem) }
         .log h3 { margin:0 0 .25rem; font-size:1.15rem }
@@ -395,9 +391,6 @@ export async function production(request, response, url, form, escape, page) {
     const missing = rows.length - paid - refunds - free
     const time = now.toPlainDateTime().toString({ smallestUnit: 'minute' })
     html(200, `<style>
-      body:has(.log) { max-width:90rem }
-      body:has(.log) > header { justify-content:center; text-align:center }
-      body:has(.log) .board-actions, body:has(.log) nav { justify-content:center }
       .log { text-align:center }
       .log section { margin:0 auto 1rem; padding:clamp(.85rem, 3vw, 1.5rem) }
       .log .entry { max-width:53rem }
@@ -469,7 +462,7 @@ export async function production(request, response, url, form, escape, page) {
     <button name="action" value="${manualFree ? 'delete-free-entry' : 'delete-sale'}">Delete ${deletesEntry ? 'entry' : 'receipt'}</button></form>` : ''}</td>
     </tr>`
     }).join('')}</tbody></table></div>
-    ${rows.length ? '' : '<p>No entries found.</p>'}</section></main><script>${pageScript}</script>`)
+    ${rows.length ? '' : '<p>No entries found.</p>'}</section></main>${scriptTag(pageScript)}`)
   } catch {
     html(503, '<p role="alert">Production Log unavailable. Check the log before retrying a sale.</p>')
   }

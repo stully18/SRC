@@ -2,6 +2,7 @@ import { createHash } from 'node:crypto'
 import ExcelJS from 'exceljs'
 import { readSalesPdf } from './dpr-pdf.mjs'
 import { neon } from '@neondatabase/serverless'
+import { policy, register, scriptTag } from './shell.mjs'
 
 const headers = ['member id number', 'first name', 'last name', 'type of membership', 'amount', 'method of payment', 'uam rep']
 const months = 'january february march april may june july august september october november december'.split(' ')
@@ -197,7 +198,7 @@ export function supplementalPdfSections(workbook, pdf, repeated) {
   return selected
 }
 
-const script = `
+const script = register(`
 const months = ${JSON.stringify(months)}
 const reportDate = ${reportDate.toString()}
 const repeatedSalesSections = ${repeatedSalesSections.toString()}
@@ -357,14 +358,13 @@ preview.addEventListener('click', () => run(false))
 save.addEventListener('click', () => {
   if (window.confirm('Import ' + approved.length + ' reports into Neon?')) run(true)
 })
-`
+`)
 
 export async function dpr(request, response, form, page) {
   if (request.method === 'GET') {
-    const hash = createHash('sha256').update(script).digest('base64')
     return response.writeHead(200, {
       'Content-Type': 'text/html; charset=utf-8',
-      'Content-Security-Policy': `default-src 'none'; style-src 'unsafe-inline'; connect-src 'self'; script-src 'sha256-${hash}'; form-action 'self'; frame-ancestors 'none'`
+      'Content-Security-Policy': policy()
     }).end(page(`<section class="report"><h2>Import DPR reports</h2>
       <p>Choose a month or year folder. Preview checks Excel and PDF files in that folder and its subfolders. The filename gives the report date.</p>
       <p><label>Report folder <input id="dpr-folder" type="file" webkitdirectory multiple></label></p>
@@ -374,7 +374,7 @@ export async function dpr(request, response, form, page) {
       <details id="dpr-details" hidden><summary>File totals, duplicate matches, and field warnings</summary>
         <ul id="dpr-file-results"></ul>
       </details>
-      </section><script>${script}</script>`))
+      </section>${scriptTag(script)}`))
   }
   const send = (status, data) => response.writeHead(status, { 'Content-Type': 'application/json; charset=utf-8' }).end(JSON.stringify(data))
   if (request.method !== 'POST') return send(405, { error: 'Method not allowed.' })
