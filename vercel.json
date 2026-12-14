@@ -5,6 +5,7 @@
     { "source": "/", "destination": "/api/dashboard" },
     { "source": "/history", "destination": "/api/dashboard?_dashboard=history" },
     { "source": "/pay-periods", "destination": "/api/dashboard?_dashboard=pay-periods" },
+    { "source": "/production", "destination": "/api/dashboard?_dashboard=production" },
     { "source": "/employees", "destination": "/api/dashboard?_dashboard=employees" }
   ]
 }

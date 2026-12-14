@@ -4,7 +4,7 @@ import { pathToFileURL } from 'node:url'
 import { fetchEmployeeRows, fetchRows, normalize, offsetDay, sampleRows, scheduleClock } from './shifts.mjs'
 import { payPeriod, scheduledHours } from './pay-period.mjs'
 import { theme } from './theme.mjs'
-import { allowDashboard } from './sign-in.mjs'
+import { production } from './production.mjs'
 
 const escape = value => String(value).replace(/[&<>"']/g, char => ({
   '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;'
@@ -300,7 +300,7 @@ ${groups}${other.length ? rosterGroup('Other employees', other, all) : ''}`
 function page(mode, clock, result, error, reportContent, path, signedIn) {
   const links = [
     ['/', 'Shift board'], ['/history', 'Schedule history'],
-    ['/pay-periods', 'Pay periods'], ['/employees', 'Employees']
+    ['/pay-periods', 'Pay periods'], ['/employees', 'Employees'], ['/production', 'Production Log']
   ].map(([href, label]) => `<a href="${href}"${path === href ? ' aria-current="page"' : ''}>${label}</a>`).join('')
   return `<!doctype html>
 <html lang="en">
@@ -402,10 +402,15 @@ ${result?.skipped ? '<p role="status">' + result.skipped + ' published shifts co
 </html>`
 }
 
-export async function handleRequest(request, response, route, signedIn = false) {
+export async function handleRequest(request, response, route, form) {
   const url = new URL('http://localhost' + request.url)
   const live = Boolean(process.env.W2W_ASSIGNED_SHIFT_URL || process.env.W2W_API_KEY)
   url.pathname = route ?? url.pathname
+  const signedIn = true
+  if (route === '/production') {
+    return production(request, response, url, form, escape, content =>
+      page('Production Log', scheduleClock(), null, null, content, route, true))
+  }
   const reportLoaders = { '/history': loadHistory, '/pay-periods': loadPayPeriod, '/employees': loadEmployees }
   if ((url.pathname !== '/' && !Object.hasOwn(reportLoaders, url.pathname)) || request.method !== 'GET') {
     response.writeHead(404).end()
@@ -452,14 +457,7 @@ if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) 
     }
   } else {
     const port = Number(process.env.PORT || 3000)
-    createServer(async (request, response) => {
-      const password = process.env.DASHBOARD_PASSWORD
-      if (!password) return handleRequest(request, response)
-      const url = new URL(request.url, 'http://localhost')
-      const location = ['/', '/history', '/pay-periods', '/employees'].includes(url.pathname) ? url.pathname + url.search : '/'
-      if (await allowDashboard(request, response, password, { secure: false, location })) {
-        await handleRequest(request, response, undefined, true)
-      }
-    }).listen(port, '127.0.0.1', () => console.log('SRC Shift Board is at http://127.0.0.1:' + port))
+    const { default: dashboard } = await import('./api/dashboard.js')
+    createServer(dashboard).listen(port, '127.0.0.1', () => console.log('SRC Shift Board is at http://127.0.0.1:' + port))
   }
 }

@@ -1,0 +1,72 @@
+import test from 'node:test'
+import assert from 'node:assert/strict'
+import { createServer } from 'node:http'
+import { neonConfig } from '@neondatabase/serverless'
+import dashboard from './api/dashboard.js'
+import { sale } from './production.mjs'
+
+const fake = { member:'0012', rep:'ab', last:'0003', batch:'01', invoice:'02', sequence:'03',
+  amount:'12.09', brand:'Visa', receipt:'2026-03-08T01:59' }
+const parse = changes => sale(new URLSearchParams({...fake, ...changes}))
+test('required receipt fields, exact cents and DST', () => {
+  for (const key of Object.keys(fake)) assert.throws(() => parse({[key]:''}))
+  for (const amount of ['1.234','0','-1','1e2','21474836.48']) assert.throws(() => parse({amount}))
+  assert.throws(() => parse({last:'12345'}))
+  assert.throws(() => parse({receipt:'2026-03-08T02:10'}))
+  assert.equal(parse({amount:'0.29'}).cents,29)
+  const receipt = '2026-11-01T01:30'
+  assert.equal(parse({receipt}).receipt.offset,'-04:00')
+  assert.equal(parse({receipt,later:'on'}).receipt.offset,'-05:00')
+})
+
+test('shared-password gate, sign in, sale, daily report, member CSV and logout', async t => {
+  Object.assign(process.env,{ DASHBOARD_PASSWORD:'fake-password',
+    DATABASE_URL:'postgresql://fake:fake@ep-example.us-east-2.aws.neon.tech/neondb', W2W_API_KEY:'', W2W_ASSIGNED_SHIFT_URL:'' })
+  delete process.env.VERCEL
+  const server = createServer(dashboard)
+  await new Promise(resolve => server.listen(0,'127.0.0.1',resolve))
+  t.after(() => server.close())
+  const base = 'http://127.0.0.1:'+server.address().port
+  const call = (path, cookie='', data, from=base) => fetch(base+path,{ redirect:'manual',
+    headers:{cookie,origin:from}, method:data?'POST':'GET', body:data && new URLSearchParams(data) })
+  const queries = []
+  neonConfig.fetchFunction = async (_,opts) => {
+    const query = JSON.parse(opts.body)
+    queries.push(query)
+    const names = 'member_number rep_initials card_brand card_last_four batch_number sequence_number invoice_number sale_amount_cents transaction_at entered_at id'.split(' ')
+    return Response.json({fields:names.map((name,i)=>({name,dataTypeID:i<7?25:i===7?23:i===10?20:1184})),
+      rows:/INSERT|DELETE/.test(query.query)?[]:[['0012','AB','Visa','0003','01','03','02','1209','2026-03-08 06:59:00+00','2026-03-09 08:10:00+00','9007199254740993']]})
+  }
+  for (const path of ['/','/employees','/pay-periods','/history','/production','/production?csv=1','/api/dashboard?_dashboard=production&csv=1','/api/dashboard']) {
+    assert.match(await (await call(path,'src_session=old')).text(),/name="username"/)
+  }
+  assert.equal((await call('/production','',fake)).status,401)
+  const login = await call('/','',{username:'src',password:'fake-password'})
+  assert.equal(login.status,303)
+  const cookie = login.headers.get('set-cookie').split(';')[0]
+  assert.equal((await call('/production', '', {action:'delete-sale',id:'1'})).status,401)
+  assert.equal((await call('/production',cookie,{action:'delete-sale',id:'1'},'https://other.example')).status,403)
+  assert.equal(queries.length,0)
+  assert.match(await (await call('/',cookie)).text(),/Shift board/)
+  const saved = await call('/production',cookie,fake)
+  assert.equal(saved.headers.get('location'),'/production?day=2026-03-08')
+  assert.deepEqual(queries[0].params,['0012','AB','Visa','0003','01','03','02','1209','2026-03-08T06:59:00Z'])
+  const report = await (await call('/production?day=2026-03-08',cookie)).text()
+  assert.match(report,/1 sale · <strong>\$12.09/)
+  assert.match(queries[1].query,/America\/New_York/)
+  const csv = await (await call('/api/dashboard?_dashboard=production&member=0012&csv=1',cookie)).text()
+  assert.match(csv,/"0012","AB","Visa","0003"/)
+  assert.deepEqual(queries[2].params,['0012'])
+  assert.match(queries[2].query,/member_number = \$1/)
+  assert.match(report,/Are you sure you want to delete this transaction/)
+  assert.match(report,/value="9007199254740993"/)
+  assert.equal((await call('/production',cookie,{action:'delete-sale',id:'9223372036854775808'})).status,400)
+  assert.equal(queries.length,3)
+  const deleted = await call('/production?member=0012',cookie,{action:'delete-sale',id:'9007199254740993'})
+  assert.equal(deleted.headers.get('location'),'/production?member=0012')
+  assert.match(queries[3].query,/DELETE.*WHERE id = \$1::bigint/)
+  assert.deepEqual(queries[3].params,['9007199254740993'])
+  assert.match((await call('/',cookie,{action:'sign-out'})).headers.get('set-cookie'),/Max-Age=0/)
+  delete process.env.DASHBOARD_PASSWORD
+  assert.equal((await call('/',cookie)).status,503)
+})

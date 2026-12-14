@@ -1,0 +1,118 @@
+import { createHash } from 'node:crypto'
+import { Temporal } from '@js-temporal/polyfill'
+import { neon } from '@neondatabase/serverless'
+
+const confirmDelete = `document.addEventListener('submit', event => {
+  if (event.target.matches('.delete-sale') && !window.confirm('Are you sure you want to delete this transaction?')) {
+    event.preventDefault()
+  }
+})`
+const scriptHash = createHash('sha256').update(confirmDelete).digest('base64')
+
+const zone = 'America/New_York'
+const brands = ['Visa', 'Mastercard', 'American Express', 'Discover', 'Other']
+const fields = [
+  ['member', 'Member number'], ['rep', 'Rep initials', 'maxlength="8" pattern="[A-Za-z]{1,8}"'],
+  ['last', 'Last four card digits', 'maxlength="4" inputmode="numeric" pattern="[0-9]{4}"'],
+  ['batch', 'Batch number'], ['sequence', 'Sequence number'], ['invoice', 'Invoice number'],
+  ['amount', 'Sale amount ($)', 'inputmode="decimal" placeholder="0.00"']
+]
+const headings = ['Receipt (ET)', 'Saved (ET)', 'Member', 'Rep initials', 'Card', 'Last four', 'Batch', 'Sequence', 'Invoice', 'Amount ($)']
+const dollars = cents => (cents / 100).toFixed(2)
+const eastern = instant => Temporal.Instant.from(instant.toISOString()).toZonedDateTimeISO(zone)
+  .toString({ smallestUnit: 'second', timeZoneName: 'never' }).replace('T', ' ')
+
+export function sale(form) {
+  const get = key => (form.get(key) ?? '').trim()
+  const [member, initials, last, batch, sequence, invoice, amount] = fields.map(([key]) => get(key))
+  const brand = get('brand')
+  if (![member, batch, sequence, invoice].every(value => /^[A-Za-z0-9][A-Za-z0-9._/-]{0,63}$/.test(value))
+      || !/^[a-zA-Z]{1,8}$/.test(initials) || !brands.includes(brand) || !/^\d{4}$/.test(last)
+      || !/^\d{1,8}(\.\d{1,2})?$/.test(amount)) throw new RangeError()
+  const [whole, fraction = ''] = amount.split('.')
+  const cents = Number(whole) * 100 + Number(fraction.padEnd(2, '0'))
+  const time = get('receipt')
+  if (!cents || cents > 2147483647 || !/^\d{4}-\d\d-\d\dT\d\d:\d\d$/.test(time)) throw new RangeError()
+  const wall = Temporal.PlainDateTime.from(time)
+  const receipt = wall.toZonedDateTime(zone, { disambiguation: get('later') ? 'later' : 'earlier' })
+  if (!receipt.toPlainDateTime().equals(wall)) throw new RangeError()
+  return { member, rep: initials.toUpperCase(), brand, last, batch, sequence, invoice, cents, receipt }
+}
+
+export async function production(request, response, url, form, escape, page) {
+  const html = (code, content) => response.writeHead(code, {
+    'Content-Type': 'text/html; charset=utf-8',
+    'Content-Security-Policy': "default-src 'none'; style-src 'unsafe-inline'; frame-ancestors 'none'; form-action 'self'; script-src 'sha256-" + scriptHash + "'"
+  }).end(page(content))
+  const now = Temporal.Now.zonedDateTimeISO(zone)
+  const member = url.searchParams.get('member')?.trim() || ''
+  const day = url.searchParams.get('day') || now.toPlainDate().toString()
+  if (!/^\d{4}-\d\d-\d\d$/.test(day) || !Number.isFinite(Date.parse(day)) ||
+      new Date(day).toISOString().slice(0,10) !== day || member.length > 64) return response.writeHead(400).end()
+  const query = new URLSearchParams(member ? { member } : { day })
+  if (!process.env.DATABASE_URL) return html(503, '<p>Production Log is not configured.</p>')
+  try {
+    const sql = neon(process.env.DATABASE_URL)
+    if (request.method === 'POST') {
+      if (form?.get('action') === 'delete-sale') {
+        const id = form.get('id') ?? ''
+        if (!/^[1-9][0-9]{0,18}$/.test(id) || BigInt(id) > 9223372036854775807n) {
+          return html(400, '<p role="alert">Invalid transaction ID.</p>')
+        }
+        await sql`DELETE FROM public.production_transactions WHERE id = ${id}::bigint`
+        return response.writeHead(303, { Location: '/production?' + query }).end()
+      }
+      let entry
+      try { entry = sale(form) } catch {
+        return html(400, '<p role="alert">Go back and check all fields. Use letters or digits for identifiers, a positive amount with at most two decimals and a valid Eastern receipt time.</p>')
+      }
+      const { member, rep, brand, last, batch, sequence, invoice, cents, receipt } = entry
+      await sql`INSERT INTO public.production_transactions
+        (member_number, rep_initials, card_brand, card_last_four, batch_number, sequence_number,
+         invoice_number, sale_amount_cents, transaction_at)
+        VALUES (${member}, ${rep}, ${brand}, ${last}, ${batch}, ${sequence}, ${invoice}, ${cents}, ${receipt.toInstant().toString()})`
+      return response.writeHead(303, { Location: '/production?day=' + receipt.toPlainDate().toString() }).end()
+    }
+    if (request.method !== 'GET') return response.writeHead(405).end()
+    const filter = member ? sql`member_number = ${member}`
+      : sql`transaction_at >= (${day}::date::timestamp AT TIME ZONE 'America/New_York')
+        AND transaction_at < ((${day}::date + 1)::timestamp AT TIME ZONE 'America/New_York')`
+    const rows = await sql`SELECT * FROM public.production_transactions WHERE ${filter} ORDER BY transaction_at DESC, id DESC`
+    const values = rows.map(r => [eastern(r.transaction_at), eastern(r.entered_at), r.member_number,
+      r.rep_initials, r.card_brand, r.card_last_four, r.batch_number, r.sequence_number, r.invoice_number, dollars(r.sale_amount_cents)])
+    if (url.searchParams.has('csv')) {
+      const csv = [headings, ...values].map(row => row.map(v =>
+        '"' + v.replace(/^[\s]*[=+@-]/, "'$&").replaceAll('"', '""') + '"').join(',')).join('\r\n')
+      return response.writeHead(200, { 'Content-Type': 'text/csv; charset=utf-8',
+        'Content-Disposition': 'attachment; filename="production.csv"' }).end(csv + '\r\n')
+    }
+    const total = rows.reduce((sum, r) => sum + r.sale_amount_cents, 0)
+    const time = now.toPlainDateTime().toString({ smallestUnit: 'minute' })
+    html(200, `<style>
+      .log section { margin-bottom:1rem } .log h2 { margin:0 }
+      .log form { align-items:end } .log label { display:grid; gap:.35rem; font-size:.9rem; font-weight:600 }
+      .log input,.log select,.log button { padding:.65rem; min-width:0; min-height:2.7rem }
+      .log .sale { display:grid; grid-template-columns:repeat(auto-fit,minmax(min(100%,14rem),1fr)); gap:1rem }
+      .log .fold { display:flex; align-items:center } .log .scroll { overflow:auto; white-space:nowrap }
+    </style><main class="report log"><h2>Production Log</h2><br>
+    <section><h3>New Sale</h3><form class="sale" method="post" action="/production" autocomplete="off">
+    ${fields.map(([name,label,attrs]) => `<label>${label}<input required name="${name}" ${attrs || 'maxlength="64"'}></label>`).join('')}
+    <label>Card brand<select name="brand" required><option value="">Select brand</option>${brands.map(b => '<option>'+b+'</option>').join('')}</select></label>
+    <label>Receipt time (Eastern)<input type="datetime-local" name="receipt" required value="${time}"></label>
+    <label class="fold"><input type="checkbox" name="later" ${now.hour === 1 && now.offset === '-05:00' ? 'checked' : ''}>Second 1 a.m. after fall clock change</label>
+    <button>Save sale</button></form></section>
+    <section><h3>${member ? 'Member '+escape(member)+' · All dates' : 'Daily totals · '+day+' ET'}</h3>
+    <p>${rows.length} ${rows.length === 1 ? "sale" : "sales"} · <strong>$${dollars(total)}</strong></p>
+    <form><label>Receipt date<input type="date" name="day" required value="${day}"></label><button>Show day</button></form>
+    <form><label>Exact member number<input name="member" required maxlength="64" value="${escape(member)}"></label><button>Find sales</button>
+    <a href="/production?${escape(query.toString())}&amp;csv=1">Export CSV</a></form>
+    <div class="scroll"><table><thead><tr>${headings.map(h => '<th>'+h+'</th>').join('')}<th>Actions</th></tr></thead>
+    <tbody>${values.map((row, index) => `<tr>${row.map(v => '<td>'+escape(v)+'</td>').join('')}
+    <td><form class="delete-sale" method="post" action="/production?${escape(query.toString())}">
+    <input type="hidden" name="id" value="${escape(rows[index].id)}">
+    <button name="action" value="delete-sale">Delete</button></form></td></tr>`).join('')}</tbody></table></div>
+    ${rows.length ? '' : '<p>No sales found.</p>'}</section></main><script>${confirmDelete}</script>`)
+  } catch {
+    html(503, '<p role="alert">Production Log unavailable. Check the log before retrying a sale.</p>')
+  }
+}

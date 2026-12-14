@@ -7,10 +7,11 @@ A local schedule dashboard. It shows who's scheduled now, who starts next for ea
 Install Node.js 22 or newer. In PowerShell, open the extracted project folder and run:
 
 ```powershell
+npm.cmd ci
 npm.cmd start
 ```
 
-Open http://127.0.0.1:3000. There are no dependencies to install. Press Ctrl+C to stop the server. On macOS or Linux, use `npm` in place of `npm.cmd`.
+Open http://127.0.0.1:3000. Configure the dashboard settings below in .env first, even for sample schedules. Press Ctrl+C to stop the server. On macOS or Linux, use `npm` in place of `npm.cmd`.
 
 ## Test the real API from your computer
 
@@ -30,7 +31,7 @@ Open http://127.0.0.1:3000. There are no dependencies to install. Press Ctrl+C t
    ```
 
    The check prints counts and keeps staff details and the key out of terminal output. A successful response with zero shifts still confirms the request went through.
-5. Restart with `npm.cmd start` and refresh the page. The header will say **Live WhenToWork**. Clearing both settings returns the app to sample mode.
+5. Restart with `npm.cmd start`.
 
 The server binds to loopback for local use. WhenToWork is read-only, and scheduled staffing reflects assignments rather than attendance. The app makes one request per page load and looks back one day to include typical overnight shifts.
 
@@ -42,8 +43,17 @@ Import this GitHub repository as a Vercel project. The repository includes the r
 
 In the Vercel project settings, add these environment variables before deploying:
 
-- `DASHBOARD_PASSWORD`: a strong, unique password shared only with authorized dashboard users. Sign in as `src`.
+- `DASHBOARD_PASSWORD` is the shared dashboard password. Sign in with username `src`.
+- `DATABASE_URL` is the sensitive pooled Neon connection string for `neondb`. If you use a dedicated role, grant schema and sequence usage and SELECT, INSERT, and DELETE on the Production Log table.
 - `W2W_ASSIGNED_SHIFT_URL`: the HTTPS AssignedShiftList endpoint, with the key excluded from the URL.
 - `W2W_API_KEY`: the WhenToWork read-only API key.
 
-Without a dashboard password, the hosted app refuses requests. Without the two WhenToWork variables, an authenticated user can view sample data. If the API key is restricted by IP address, confirm that the deployment can reach WhenToWork before relying on live schedules.
+A missing dashboard password block all dashboard routes. Missing database configuration blocks the Production Log. Without the two WhenToWork variables, an authenticated user can view sample data. If the API key is restricted by IP address, confirm that the deployment can reach WhenToWork before relying on live schedules.
+
+## Production Log rollout
+
+Migration 001 is applied on jolly-tooth-40477721, branch br-muddy-lake-avm39adn. For isolated testing, use a separate database with the same migration and fake receipts only. Run npm test for local password and SQL tests.
+
+For a Vercel preview, configure the shared password and isolated database for Preview. Sign in as src, save a fake receipt, check daily totals and member search, and select Delete. Cancel the first confirmation and verify the receipt remains. Accept the second confirmation and verify it disappears. Confirm signed-out visits and direct API requests cannot read or change the log.
+
+Receipt times default to Eastern time when the page opens. For a repeated fall hour, select the second occurrence if appropriate. Saved time comes from Postgres. Member lookup spans all dates. Import CSV identifier columns as text in spreadsheets to retain leading zeros.

@@ -63,7 +63,9 @@ ${invalid ? '<p role="alert">Incorrect username or password.</p>' : ''}
 </form></main></body></html>`)
 }
 
-export async function allowDashboard(request, response, password, { secure = true, location = '/' } = {}) {
+export async function allowDashboard(request, response, location) {
+  const password = process.env.DASHBOARD_PASSWORD
+  const secure = Boolean(process.env.VERCEL)
   response.setHeader('Cache-Control', 'private, no-store')
   response.setHeader('X-Robots-Tag', 'noindex, nofollow')
   if (!password) {
@@ -71,7 +73,8 @@ export async function allowDashboard(request, response, password, { secure = tru
     return false
   }
   if (request.method === 'POST') {
-    if (request.headers['sec-fetch-site'] === 'cross-site') {
+    if (request.headers.origin !== (secure ? 'https://' : 'http://') + request.headers.host
+        || request.headers['sec-fetch-site'] === 'cross-site') {
       response.writeHead(403).end()
       return false
     }
@@ -87,10 +90,11 @@ export async function allowDashboard(request, response, password, { secure = tru
       response.writeHead(303, { Location: location, 'Set-Cookie': cookie + '; Max-Age=' + sessionSeconds + attributes }).end()
       return false
     }
+    if (!form.has('password') && hasSession(request, password)) return { form }
     renderSignIn(response, true)
     return false
   }
-  if (hasSession(request, password)) return true
+  if (hasSession(request, password)) return { form: null }
   renderSignIn(response, false)
   return false
 }
