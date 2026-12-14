@@ -1,5 +1,6 @@
 import assert from 'node:assert/strict'
 import test from 'node:test'
+import { readFile } from 'node:fs/promises'
 import ExcelJS from 'exceljs'
 import { parseDpr } from './dpr.mjs'
 
@@ -27,4 +28,16 @@ test('DPR uses filename date and preserves zero-padded IDs and card digits', asy
 test('DPR rejects skipped totals and impossible dates', async () => {
   await assert.rejects(parseDpr('8 October 2026.xlsx', await workbook(6)), /Sheet total and row amounts differ/)
   await assert.rejects(parseDpr('31 September 2026.xlsx', await workbook()), /Invalid filename date/)
+})
+
+
+test('PDF DPR reconciles card payments and preserves a guest without a member ID', async () => {
+  const pdf = await readFile(new URL('./test-fixtures/sample-dpr.pdf', import.meta.url))
+  const { date, rows } = await parseDpr('27 July 2026.pdf', pdf)
+  assert.equal(date, '2026-07-27')
+  assert.equal(rows.length, 3)
+  assert.equal(rows.reduce((total, row) => total + row.cents, 0), 4640)
+  assert.equal(rows[0].last_four, '0004')
+  assert.equal(rows[2].member, null)
+  assert.equal(rows[2].brand, 'Visa')
 })

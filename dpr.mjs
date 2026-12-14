@@ -1,5 +1,6 @@
 import { createHash } from 'node:crypto'
 import ExcelJS from 'exceljs'
+import { readSalesPdf } from './dpr-pdf.mjs'
 import { neon } from '@neondatabase/serverless'
 
 const headers = ['member id number', 'first name', 'last name', 'type of membership', 'amount', 'method of payment', 'uam rep']
@@ -8,8 +9,8 @@ const brands = { visa: 'Visa', mastercard: 'Mastercard', discover: 'Discover', a
 const clean = value => String(value ?? '').trim().replace(/\s+/g, ' ')
 
 function reportDate(name) {
-  const match = /^(\d{1,2}) ([a-z]+) (\d{2}|\d{4})\.xlsx$/i.exec(name)
-  if (!match || !months.includes(match[2].toLowerCase())) throw new Error('Expected a filename such as 8 October 2026.xlsx.')
+  const match = /^(\d{1,2}) ([a-z]+) (\d{2}|\d{4})\.(?:xlsx|pdf)$/i.exec(name)
+  if (!match || !months.includes(match[2].toLowerCase())) throw new Error('Expected a filename such as 8 October 2026.xlsx or .pdf.')
   const [, day, month, year] = match
   const date = `${year.length === 2 ? '20' + year : year}-${String(months.indexOf(month.toLowerCase()) + 1).padStart(2, '0')}-${day.padStart(2, '0')}`
   if (!Number.isFinite(Date.parse(date)) || new Date(date).toISOString().slice(0, 10) !== date) throw new Error('Invalid filename date.')
@@ -26,8 +27,30 @@ function amountCents(value) {
   return cents
 }
 
+function salesRow([member, first, last, kind, amount, method, rep], sourceRow) {
+  if (![member, first, last, kind, method, rep].some(Boolean)) {
+    if (amount && amountCents(amount)) throw new Error('Amount has no member details.')
+    return null
+  }
+  if (!/^no\s*id$/i.test(member) && !/^[A-Za-z0-9][A-Za-z0-9._/-]*$/.test(member)) {
+    throw new Error('Member ID is missing or invalid.')
+  }
+  if (![first, last, kind, method].every(Boolean) || !/^[A-Za-z]{1,8}$/.test(rep)) {
+    throw new Error('Name, membership type, payment method, and rep initials are required.')
+  }
+  const payment = /^(Visa|Mastercard|Discover|AMEX|American Express)(?:\s*\((\d{4})\))?$/i.exec(method)
+  if ((method.match(/[0-9]/g) ?? []).length > 4) throw new Error('Payment field contains more than four digits.')
+  const cents = !amount && method.toUpperCase() === 'N/A' ? 0 : amountCents(amount)
+  return { member: /^no\s*id$/i.test(member) ? null : member, first, last, kind, method,
+    rep: rep.toUpperCase(), cents, brand: cents > 0 && payment ? brands[payment[1].toLowerCase()] : null,
+    last_four: payment?.[2] ?? null, source_row: sourceRow }
+}
+
 export async function parseDpr(name, bytes) {
   const date = reportDate(name)
+  if (/\.pdf$/i.test(name)) {
+    return { date, rows: await readSalesPdf(bytes, headers, salesRow, amountCents) }
+  }
   const book = new ExcelJS.Workbook()
   try { await book.xlsx.load(bytes) } catch { throw new Error('Could not open this Excel workbook.') }
   const tabs = book.worksheets.filter(tab => /^Sales(?:\s*\(\d+\))?$/i.test(tab.name))
@@ -51,21 +74,14 @@ export async function parseDpr(name, bytes) {
           foundTotal = true
           break
         }
-        if (![member, first, last, kind, method, rep].some(Boolean)) {
-          if (amount && amountCents(amount)) throw new Error('Amount has no member details.')
-          continue
-        }
         const rawId = value(fields[0])
         if (Number.isSafeInteger(rawId) && /^0+$/.test(fields[0].numFmt ?? '')) member = String(rawId).padStart(fields[0].numFmt.length, '0')
-        else if (typeof rawId !== 'string') throw new Error('Member ID must be text or use a zero-padding format.')
-        if (![member, first, last, kind, method].every(Boolean) || !/^[A-Za-z]{1,8}$/.test(rep)) throw new Error('Required sales details are missing or invalid.')
-        const payment = /^(Visa|Mastercard|Discover|AMEX|American Express)(?:\s*\((\d{4})\))?$/i.exec(method)
-        if ((method.match(/[0-9]/g) ?? []).length > 4) throw new Error('Payment field contains more than four digits.')
-        const cents = !amount && method.toUpperCase() === 'N/A' ? 0 : amountCents(amount)
-        total += cents
-        rows.push({ member, first, last, kind, method, rep: rep.toUpperCase(), cents,
-          brand: cents > 0 && payment ? brands[payment[1].toLowerCase()] : null,
-          last_four: payment?.[2] ?? null, source_row: `${tab.name}!${line}` })
+        else if (member && typeof rawId !== 'string') throw new Error('Member ID must be text or use a zero-padding format.')
+        const row = salesRow([member, first, last, kind, amount, method, rep], `${tab.name}!${line}`)
+        if (row) {
+          total += row.cents
+          rows.push(row)
+        }
       } catch (error) {
         throw new Error(`${tab.name}, row ${line}: ${error.message}`)
       }
@@ -134,11 +150,11 @@ async function run(commit) {
   let failed = 0
   try {
     const files = commit ? approved : Array.from(chooser.files)
-      .filter(file => /[.]xlsx$/i.test(file.name) && !file.name.startsWith('~$')).map(file => ({ file }))
+      .filter(file => /[.](xlsx|pdf)$/i.test(file.name) && !file.name.startsWith('~$')).map(file => ({ file }))
     if (!commit) {
       approved = []
       const skipped = chooser.files.length - files.length
-      if (skipped) show(skipped + ' non-Excel or temporary files skipped.')
+      if (skipped) show(skipped + ' unsupported or temporary files skipped.')
     }
     const byDate = new Map()
     for (const [index, entry] of files.entries()) {
@@ -161,10 +177,16 @@ async function run(commit) {
       }
     }
     if (!commit) for (const [date, entries] of byDate) {
-      if (entries.length > 1) {
+      const workbooks = entries.filter(entry => /[.]xlsx$/i.test(entry.file.name))
+      const preferred = workbooks.length ? workbooks : entries
+      if (preferred.length > 1) {
         failed++
-        show(date + ' · Multiple workbooks for this date. None selected for import.')
-      } else if (!entries[0].existing && entries[0].count) approved.push(entries[0])
+        show(date + ' · Multiple copies of the same format. None selected for import.')
+      } else {
+        const report = preferred[0]
+        if (entries.length > 1) show(date + ' · Using ' + report.file.name + '; PDF copy skipped.')
+        if (!report.existing && report.count) approved.push(report)
+      }
     }
     if (commit) approved = []
     status.textContent = commit ? 'Import finished. ' + failed + ' files failed.'
@@ -188,7 +210,7 @@ export async function dpr(request, response, form, page) {
       'Content-Type': 'text/html; charset=utf-8',
       'Content-Security-Policy': `default-src 'none'; style-src 'unsafe-inline'; connect-src 'self'; script-src 'sha256-${hash}'; form-action 'self'; frame-ancestors 'none'`
     }).end(page(`<section class="report"><h2>Import DPR reports</h2>
-      <p>Choose a month or year folder. The report date comes from the Excel filename.</p>
+      <p>Choose a month or year folder. The report date comes from the Excel or PDF filename.</p>
       <p><label>Report folder <input id="dpr-folder" type="file" webkitdirectory multiple></label></p>
       <p><button id="dpr-preview">Preview</button> <button id="dpr-save" disabled>Import reports</button></p>
       <p id="dpr-progress" role="status"></p><ul id="dpr-results"></ul>
