@@ -83,22 +83,47 @@ const weekDateLabel = new Intl.DateTimeFormat('en-US', {
 })
 
 function weekGrid(days, result) {
-  const headings = days.map(day => '<th scope="col"><time datetime="' + day + '">'
+  const columns = days.map(day => ({
+    day, start: day + 'T00:00:00', end: offsetDay(day, 1) + 'T00:00:00'
+  }))
+  const headings = columns.map(({ day }) => '<th scope="col"><time datetime="' + day + '">'
     + weekDateLabel.format(new Date(day)) + '</time></th>').join('')
+  const columnCount = columns.length + 1
   const rows = Object.entries(groupShifts(result.shifts)).map(([area, shifts]) => {
-    const cells = days.map(day => {
-      const dayStart = day + 'T00:00:00'
-      const dayEnd = offsetDay(day, 1) + 'T00:00:00'
-      const scheduled = shifts.filter(shift => shift.start < dayEnd && shift.end > dayStart)
-      return scheduled.length
-        ? '<td><ul>' + scheduled.map(shift => row(shift, day, '', true)).join('') + '</ul></td>'
-        : '<td class="no-shifts">No shifts</td>'
+    const slots = new Map()
+    for (const { day, start, end } of columns) {
+      for (const shift of shifts) {
+        if (shift.start >= end || shift.end <= start) continue
+        const begins = shift.start < start ? '00:00:00' : shift.start.slice(11)
+        const finishes = shift.end >= end ? '24:00:00' : shift.end.slice(11)
+        const key = begins + '/' + finishes
+        if (!slots.has(key)) slots.set(key, new Map())
+        const byDay = slots.get(key)
+        if (!byDay.has(day)) byDay.set(day, [])
+        byDay.get(day).push(shift)
+      }
+    }
+    const areaRows = [...slots.keys()].sort().map(key => {
+      const [begins, finishes] = key.split('/')
+      const day = days[0]
+      const range = timeLabel(day + 'T' + begins, day) + '–'
+        + (finishes === '24:00:00' ? 'Midnight' : timeLabel(day + 'T' + finishes, day))
+      const cells = columns.map(({ day }) => {
+        const scheduled = slots.get(key).get(day)
+        return scheduled ? '<td><ul>' + scheduled.map(shift =>
+          '<li><strong>' + escape(shift.name) + '</strong><small>' + escape(shift.role) + '</small>'
+          + (shift.description ? '<small class="shift-description">' + escape(shift.description) + '</small>' : '')
+          + '</li>').join('') + '</ul></td>' : '<td></td>'
+      }).join('')
+      return '<tr><th scope="row" class="week-time">' + range + '</th>' + cells + '</tr>'
     }).join('')
-    return '<tr><th scope="row">' + area + '</th>' + cells + '</tr>'
+    return '<tbody><tr class="week-area"><th scope="rowgroup" colspan="' + columnCount + '"><span>' + area + '</span></th></tr>'
+      + (areaRows || '<tr><td colspan="' + columnCount + '" class="no-shifts">No published shifts this week.</td></tr>')
+      + '</tbody>'
   }).join('')
   return '<div class="week-scroll" tabindex="0" role="region" aria-label="Weekly shift grid">'
-    + '<table><thead><tr><th scope="col">Area</th>' + headings + '</tr></thead><tbody>'
-    + rows + '</tbody></table></div>'
+    + '<table><thead><tr><th scope="col">Shift time</th>' + headings + '</tr></thead>'
+    + rows + '</table></div>'
 }
 
 async function loadHistory(url, live, clock) {
@@ -344,15 +369,22 @@ function page(mode, clock, result, error, reportContent, path, signedIn) {
   .week-nav form { display: flex; align-items: center; flex-wrap: wrap; gap: .45rem }
   .week-nav input, .week-nav button { font: inherit; padding: .4rem }
   .week-scroll { overflow: auto; border: 1px solid var(--line); border-radius: .7rem; background: white }
-  .week-scroll table { width: 100%; border-collapse: collapse }
-  .week-scroll th, .week-scroll td { text-align: left; vertical-align: top; padding: .65rem; border: 1px solid var(--line) }
+  .week-scroll table { width: 100%; border-spacing: 0 }
+  .week-scroll th, .week-scroll td { text-align: left; vertical-align: top; padding: .55rem .65rem; border-right: 1px solid var(--line); border-bottom: 1px solid var(--line) }
+  .week-scroll tr > :last-child { border-right: 0 }
   .week-scroll th { background: var(--canvas) }
-  .week-scroll th:first-child { position: sticky; left: 0 }
-  .week-scroll td { min-width: 8rem }
+  .week-scroll :is(thead th:first-child, .week-time, .week-area span) { position: sticky; left: 0 }
+  .week-scroll .week-time { min-width: 8.75rem; font-size: .8rem; font-variant-numeric: tabular-nums }
+  .week-scroll .week-area th { background: var(--accent-wash); color: var(--accent-dark); padding-inline: 0 }
+  .week-scroll .week-area span { padding-inline: .65rem }
+  .week-scroll :is(thead th:not(:first-child), td:not([colspan])) { min-width: 8.5rem }
+  .week-scroll td:empty { background: #faf8f7 }
   .week-scroll ul { margin: 0 }
-  .week-scroll li { display: block }
+  .week-scroll li { display: block; padding: .35rem 0; font-size: .9rem }
   .week-scroll li:first-child { border-top: 0; padding-top: 0 }
-  .week-scroll .time { text-align: left; margin-top: .3rem }
+  @media screen and (hover: hover) {
+    .week-scroll tbody tr:hover td:not(:empty) { background: var(--accent-wash) }
+  }
   .no-shifts { color: var(--muted) }
   .shift-description { white-space: pre-wrap }
   @media (max-width: 790px) { .shift-grid { grid-template-columns: 1fr } }
