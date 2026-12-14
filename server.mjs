@@ -3,6 +3,8 @@ import { createServer } from 'node:http'
 import { pathToFileURL } from 'node:url'
 import { fetchEmployeeRows, fetchRows, normalize, offsetDay, sampleRows, scheduleClock } from './shifts.mjs'
 import { payPeriod, scheduledHours } from './pay-period.mjs'
+import { theme } from './theme.mjs'
+import { allowDashboard } from './sign-in.mjs'
 
 const escape = value => String(value).replace(/[&<>"']/g, char => ({
   '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;'
@@ -270,52 +272,60 @@ ${groups}${other.length ? rosterGroup('Other employees', other, all) : ''}`
   }
 }
 
-function page(mode, clock, result, error, reportContent) {
+function page(mode, clock, result, error, reportContent, path, signedIn) {
+  const links = [
+    ['/', 'Shift board'], ['/history', 'Schedule history'],
+    ['/pay-periods', 'Pay periods'], ['/employees', 'Employees']
+  ].map(([href, label]) => `<a href="${href}"${path === href ? ' aria-current="page"' : ''}>${label}</a>`).join('')
   return `<!doctype html>
 <html lang="en">
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>SRC Shift Board</title>
-<style>
-  :root { color-scheme: light; font-family: system-ui, sans-serif; color: #252122; background: #f6f3f1 }
-  * { box-sizing: border-box }
+<style>${theme}
   body { max-width: 69rem; margin: auto; padding: clamp(1rem, 4vw, 3rem) }
-  header { display: flex; justify-content: space-between; align-items: flex-end; gap: 1rem; flex-wrap: wrap; border-top: .35rem solid #8f2037; padding: 1.5rem 0 }
-  h1 { font-family: Georgia, serif; font-size: clamp(2.3rem, 6vw, 4rem); line-height: 1; margin: 0 }
-  p { color: #62595c; line-height: 1.5; margin: .7rem 0 0 }
-  a { display: inline-block; padding: .6rem .9rem; color: white; background: #8f2037; border-radius: .4rem; text-decoration: none }
-  .shift-group + .shift-group { margin-top: 1.5rem }
+  header { display: flex; justify-content: space-between; align-items: center; gap: 1rem; flex-wrap: wrap; border-bottom: 1px solid var(--line); padding-bottom: 1.25rem; margin-bottom: 1.5rem }
+  h1 { font-size: clamp(2rem, 5vw, 3rem); letter-spacing: -.055em; line-height: 1.1; margin: 0 }
+  p { color: var(--muted); line-height: 1.5; margin: .7rem 0 0 }
+  a { display: inline-block; padding: .6rem .9rem; color: white; background: var(--accent); border-radius: .4rem; text-decoration: none }
+  .brand { display: inline-grid; place-items: center; padding: .3rem .55rem; border-radius: .5rem; background: var(--accent); color: var(--surface); font-weight: 750; font-size: .875rem; margin-bottom: .6rem }
+  header nav a, header button { color: var(--accent-dark); background: transparent; font-weight: 650; font-size: .875rem; padding: .55rem .7rem }
+  header button:hover, header nav a:hover, header nav [aria-current] { background: var(--accent-wash); color: var(--accent-dark) }
+  .board-actions { display: flex; align-items: center; gap: .4rem; flex-wrap: wrap }
+  .shift-group + .shift-group { margin-top: 2rem }
   .shift-group h2 { margin: 0 0 .65rem }
   .shift-grid { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 1rem }
-  section { background: white; border: 1px solid #ded6d7; border-radius: .7rem; padding: 1rem }
+  section { background: white; border: 1px solid var(--line); border-radius: .7rem; padding: 1rem }
+  .shift-grid section { box-shadow: var(--shadow); border-radius: var(--radius) }
+  .shift-grid section:first-child { border-top: .2rem solid var(--accent) }
   h3 { font-size: 1.1rem; margin: 0 }
   ul { list-style: none; padding: 0; margin: .5rem 0 0 }
-  li { display: flex; justify-content: space-between; gap: .75rem; border-top: 1px solid #ece6e7; padding: .8rem 0; overflow-wrap: anywhere }
+  li { display: flex; justify-content: space-between; gap: .75rem; border-top: 1px solid var(--line-soft); padding: .8rem 0; overflow-wrap: anywhere }
   li:last-child { padding-bottom: 0 }
-  small { display: block; color: #62595c; font-size: .8rem }
+  small { display: block; color: var(--muted); font-size: .8rem }
   .time { text-align: right; font-size: .875rem; font-variant-numeric: tabular-nums }
-  .error { border-left: .25rem solid #8f2037; background: #fff; padding: 1rem }
+  .error { border-left: .25rem solid var(--accent); background: #fff; padding: 1rem }
   nav, .report form { display: flex; gap: .65rem; flex-wrap: wrap; align-items: center }
   .report form { margin-top: 1rem }
   .report select, .report button { font: inherit; padding: .45rem; max-width: 100% }
   .report table { width: 100%; border-collapse: collapse; margin-top: 1rem }
-  .report th, .report td { border-bottom: 1px solid #ded6d7; padding: .55rem; text-align: left }
+  .report th, .report td { border-bottom: 1px solid var(--line); padding: .55rem; text-align: left }
   .report th:last-child, .report td:last-child { text-align: right; font-variant-numeric: tabular-nums }
   .report th, .report td { vertical-align: top }
-  .pay-breakdown summary { cursor: pointer; color: #8f2037; text-decoration: underline; padding: .15rem 0 }
+  .pay-breakdown summary { cursor: pointer; color: var(--accent); text-decoration: underline; padding: .15rem 0 }
   .pay-breakdown li { text-align: left; font-size: .875rem }
   .pay-breakdown li span { white-space: nowrap }
   .roster input { font: inherit; padding: .45rem; max-width: 100% }
   .roster-group { margin-top: 1.35rem }
   .roster-group table { margin-top: .55rem; table-layout: fixed }
   .roster .roster-group :is(th, td) { text-align: left; overflow-wrap: anywhere }
-  .roster-group thead { background: #eee4e7; color: #4b1b26 }
+  .roster-group thead { background: var(--accent-wash); color: var(--accent-dark) }
   .roster-group tbody th { font-weight: 500 }
   .roster-group tbody tr:nth-child(even) { background: #f8f5f5 }
   .roster-phone { width: 34%; font-variant-numeric: tabular-nums }
   .roster-status { width: 19% }
-  .roster td a { display: inline; padding: 0; background: transparent; color: #8f2037; text-decoration: underline }
+  .roster td a { display: inline; padding: 0; background: transparent; color: var(--accent); text-decoration: underline }
   @page employee-roster { margin: .55in }
   @media print {
     body:has(.roster) { page: employee-roster; max-width: none; padding: 0; background: white; color: black }
@@ -333,31 +343,34 @@ function page(mode, clock, result, error, reportContent) {
   .week-nav, .week-scroll { margin: 1rem 0 }
   .week-nav form { display: flex; align-items: center; flex-wrap: wrap; gap: .45rem }
   .week-nav input, .week-nav button { font: inherit; padding: .4rem }
-  .week-scroll { overflow: auto; border: 1px solid #ded6d7; border-radius: .7rem; background: white }
+  .week-scroll { overflow: auto; border: 1px solid var(--line); border-radius: .7rem; background: white }
   .week-scroll table { width: 100%; border-collapse: collapse }
-  .week-scroll th, .week-scroll td { text-align: left; vertical-align: top; padding: .65rem; border: 1px solid #ded6d7 }
-  .week-scroll th { background: #f6f3f1 }
+  .week-scroll th, .week-scroll td { text-align: left; vertical-align: top; padding: .65rem; border: 1px solid var(--line) }
+  .week-scroll th { background: var(--canvas) }
   .week-scroll th:first-child { position: sticky; left: 0 }
   .week-scroll td { min-width: 8rem }
   .week-scroll ul { margin: 0 }
   .week-scroll li { display: block }
   .week-scroll li:first-child { border-top: 0; padding-top: 0 }
   .week-scroll .time { text-align: left; margin-top: .3rem }
-  .no-shifts { color: #62595c }
+  .no-shifts { color: var(--muted) }
   .shift-description { white-space: pre-wrap }
   @media (max-width: 790px) { .shift-grid { grid-template-columns: 1fr } }
 </style>
 </head>
 <body>
-<header><div><h1>SRC Shift Board</h1>
-<p>${mode} · ${clock.today} · ${timeLabel(clock.now, clock.today)} ET</p></div><nav aria-label="Dashboard">${reportContent ? '<a href="/">Shift board</a>' : '<a href="/">Refresh</a>'}<a href="/history">Schedule history</a><a href="/pay-periods">Pay periods</a><a href="/employees">Employees</a></nav></header>
+<header><div><span class="brand">SRC</span><h1>${path === '/' ? 'Shift board' : 'Staff dashboard'}</h1>
+<p>${mode} · ${clock.today} · ${timeLabel(clock.now, clock.today)} ET</p></div>
+<div class="board-actions"><nav aria-label="Dashboard">${links}</nav>
+${path === '/' ? '<a href="/">Refresh</a>' : ''}
+${signedIn ? '<form method="post"><button name="action" value="sign-out">Sign out</button></form>' : ''}</div></header>
 ${reportContent ?? (error ? '<p class="error" role="alert">' + escape(error) + '</p>' : groupedBoard(result.shifts, clock))}
 ${result?.skipped ? '<p role="status">' + result.skipped + ' published shifts could not be displayed because their dates or times were unreadable.</p>' : ''}
 </body>
 </html>`
 }
 
-export async function handleRequest(request, response, route) {
+export async function handleRequest(request, response, route, signedIn = false) {
   const url = new URL('http://localhost' + request.url)
   const live = Boolean(process.env.W2W_ASSIGNED_SHIFT_URL || process.env.W2W_API_KEY)
   url.pathname = route ?? url.pathname
@@ -375,13 +388,13 @@ export async function handleRequest(request, response, route) {
   if (load) {
     const report = await load(url, live, clock)
     status = report.status
-    html = page(mode, clock, null, null, report.content)
+    html = page(mode, clock, null, null, report.content, url.pathname, signedIn)
   } else try {
     const rows = live ? await fetchRows(clock) : sampleRows(clock)
-    html = page(mode, clock, normalize(rows))
+    html = page(mode, clock, normalize(rows), null, null, url.pathname, signedIn)
   } catch (error) {
     status = 502
-    html = page(mode, clock, null, error.message)
+    html = page(mode, clock, null, error.message, null, url.pathname, signedIn)
   }
   const scriptHash = url.pathname === '/employees' ? printScriptHash
     : url.pathname === '/pay-periods' ? payPeriodScriptHash : ''
@@ -407,6 +420,14 @@ if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) 
     }
   } else {
     const port = Number(process.env.PORT || 3000)
-    createServer(handleRequest).listen(port, '127.0.0.1', () => console.log('SRC Shift Board is at http://127.0.0.1:' + port))
+    createServer(async (request, response) => {
+      const password = process.env.DASHBOARD_PASSWORD
+      if (!password) return handleRequest(request, response)
+      const url = new URL(request.url, 'http://localhost')
+      const location = ['/', '/history', '/pay-periods', '/employees'].includes(url.pathname) ? url.pathname + url.search : '/'
+      if (await allowDashboard(request, response, password, { secure: false, location })) {
+        await handleRequest(request, response, undefined, true)
+      }
+    }).listen(port, '127.0.0.1', () => console.log('SRC Shift Board is at http://127.0.0.1:' + port))
   }
 }
