@@ -259,7 +259,8 @@ export async function production(request, response, url, form, escape, page) {
       .log .filters { display:flex; flex-wrap:wrap; justify-content:center; align-items:end; gap:.75rem 1.25rem }
       .log .scroll { overflow:auto }
       .log table { width:auto; margin-inline:auto }
-      .log th,.log td { text-align:left; vertical-align:middle; padding:.3rem .4rem; white-space:nowrap }
+      .log table :is(th,td),.log table :is(th,td):last-child { text-align:center; vertical-align:middle; padding:.3rem .5rem; white-space:nowrap; font-variant-numeric:tabular-nums }
+      .log .delete-sale { display:flex; justify-content:center }
       .log .delete-sale { margin:0 }
       .log .delete-sale button { min-height:2rem; padding:.25rem .45rem }
       @media (max-width:620px) {
