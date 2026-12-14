@@ -129,6 +129,9 @@ async function loadHistory(url, live, clock) {
   }
 }
 
+const payPeriodScript = "document.getElementById('period').addEventListener('change', event => event.target.form.requestSubmit())"
+const payPeriodScriptHash = createHash('sha256').update(payPeriodScript).digest('base64')
+
 function payPeriodReport(number, report) {
   const options = Array.from({ length: 26 }, (_, index) => {
     const value = index + 1
@@ -141,7 +144,8 @@ function payPeriodReport(number, report) {
   const total = report?.employees.reduce((sum, worker) => sum + worker.hours, 0)
   return `<main><section class="report"><h2>2027 student pay periods</h2>
 <form action="/pay-periods"><label for="period">Pay period</label>
-<select id="period" name="period">${options}</select><button>Show hours</button></form>
+<select id="period" name="period">${options}</select><button type="submit">Refresh hours</button></form>
+<script>${payPeriodScript}</script>
 <p>Published scheduled hours (ET). Use approved time entries for payroll.</p>
 ${report?.skipped ? '<p role="status">' + report.skipped + ' unreadable or unidentified published shifts were excluded.</p>' : ''}
 ${rows ? `<table><thead><tr><th scope="col">Worker</th><th scope="col">Hours</th></tr></thead>
@@ -366,11 +370,13 @@ export async function handleRequest(request, response, route) {
     status = 502
     html = page(mode, clock, null, error.message)
   }
-  const printPolicy = url.pathname === '/employees' ? "; script-src 'sha256-" + printScriptHash + "'" : ''
+  const scriptHash = url.pathname === '/employees' ? printScriptHash
+    : url.pathname === '/pay-periods' ? payPeriodScriptHash : ''
+  const scriptPolicy = scriptHash ? "; script-src 'sha256-" + scriptHash + "'" : ''
   response.writeHead(status, {
     'Content-Type': 'text/html; charset=utf-8',
     'Cache-Control': 'no-store',
-    'Content-Security-Policy': "default-src 'none'; style-src 'unsafe-inline'; frame-ancestors 'none'; form-action 'self'" + printPolicy,
+    'Content-Security-Policy': "default-src 'none'; style-src 'unsafe-inline'; frame-ancestors 'none'; form-action 'self'" + scriptPolicy,
     'X-Content-Type-Options': 'nosniff'
   }).end(html)
 }
