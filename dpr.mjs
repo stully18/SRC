@@ -143,9 +143,33 @@ export function reportFingerprint(rows) {
   return createHash('sha256').update(JSON.stringify(normalized)).digest('hex')
 }
 
+export function summarizeSalesSections(rows) {
+  const sections = Map.groupBy(rows, row => row.source_row.slice(0, row.source_row.lastIndexOf('!')))
+  return Array.from(sections, ([label, entries]) => {
+    const payments = entries.filter(row => row.cents !== null && row.cents !== 0)
+    return {
+      label, count: entries.length, cents: entries.reduce((sum, row) => sum + (row.cents ?? 0), 0),
+      fingerprint: reportFingerprint(entries),
+      paymentCount: payments.length,
+      paymentFingerprint: payments.length >= 2 ? reportFingerprint(payments) : null
+    }
+  })
+}
+
+export function repeatedSalesSections(reports) {
+  const sections = reports.flatMap(report => report.sections
+    .filter(section => section.paymentCount)
+    .map(section => ({ report, section })))
+  const groups = Map.groupBy(sections, ({ section }) => section.paymentFingerprint
+    ? 'payments:' + section.paymentFingerprint
+    : 'section:' + section.fingerprint)
+  return [...groups.values()].filter(group => new Set(group.map(({ report }) => report.date)).size > 1)
+}
+
 const script = `
 const months = ${JSON.stringify(months)}
 const reportDate = ${reportDate.toString()}
+const repeatedSalesSections = ${repeatedSalesSections.toString()}
 const chooser = document.querySelector('#dpr-folder')
 const preview = document.querySelector('#dpr-preview')
 const save = document.querySelector('#dpr-save')
@@ -212,6 +236,17 @@ async function run(commit) {
         show(file.name + ' · ' + error.message)
       }
     }
+    const repeatedReports = new Set()
+    if (!commit) for (const group of repeatedSalesSections([...byDate.values()].flat())) {
+      const exact = group.every(({ section }) => section.fingerprint === group[0].section.fingerprint)
+      show(exact ? 'Repeated Sales section across dates' : 'Matching nonzero Sales rows across dates')
+      for (const { report, section } of group) {
+        repeatedReports.add(report)
+        const folder = report.file.webkitRelativePath || report.file.name
+        show(folder + ' · ' + section.label + ' · ' + section.count + ' DPR rows · $' +
+          (section.cents / 100).toFixed(2) + ' · ' + section.paymentCount + ' nonzero rows')
+      }
+    }
     if (!commit) for (const [date, entries] of byDate) {
       const workbooks = entries.filter(entry => /[.]xlsx$/i.test(entry.file.name))
       if (failedWorkbooks.has(date)) continue
@@ -234,8 +269,16 @@ async function run(commit) {
         show(date + ' · PDF differs from Excel (' + (differences.join(', ') || 'row details') +
           '). Only Excel will be used.')
       }
+      for (const entry of entries.filter(entry => repeatedReports.has(entry) && entry.sections.length > 1)) {
+        for (const section of entry.sections) show(entry.file.name + ' · ' + section.label + ' subtotal · $' +
+          (section.cents / 100).toFixed(2) + ' · ' + section.count + ' DPR rows')
+      }
       if (report.existing) show(date + ' · Already imported.')
       else if (!report.count) show(date + ' · Reconciled with no DPR rows.')
+      else if (repeatedReports.has(report)) {
+        failed++
+        show(date + ' · Held for review because the selected report contains Sales rows repeated on another date.')
+      }
       else {
         approved.push(report)
         show(date + ' · Ready to import from ' + report.file.name)
@@ -292,7 +335,8 @@ export async function dpr(request, response, form, page) {
     }
     const [result] = await sql`SELECT EXISTS(SELECT 1 FROM public.dpr_entries WHERE report_date = ${date}::date) AS existing`
     const warnings = missingFieldWarnings(rows)
-    return send(200, { date, digest, fingerprint: reportFingerprint(rows), count: rows.length, existing: result.existing,
+    return send(200, { date, digest, fingerprint: reportFingerprint(rows), sections: summarizeSalesSections(rows),
+      count: rows.length, existing: result.existing,
       receipts: rows.filter(row => row.brand).length,
       incomplete: warnings.length, warnings: warnings.slice(0, 30),
       cents: rows.reduce((sum, row) => sum + (row.cents ?? 0), 0) })

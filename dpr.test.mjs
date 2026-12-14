@@ -2,7 +2,7 @@ import assert from 'node:assert/strict'
 import test from 'node:test'
 import { readFile } from 'node:fs/promises'
 import ExcelJS from 'exceljs'
-import { missingFieldWarnings, parseDpr, reportFingerprint } from './dpr.mjs'
+import { missingFieldWarnings, parseDpr, repeatedSalesSections, reportFingerprint, summarizeSalesSections } from './dpr.mjs'
 
 async function workbook(total = 5) {
   const book = new ExcelJS.Workbook()
@@ -70,4 +70,21 @@ test('cross-format comparison ignores row order and source references but detect
   ]))
   assert.notEqual(reportFingerprint([a, b]), reportFingerprint([{ ...a, method: 'Cash' }, b]))
   assert.notEqual(reportFingerprint([a, b]), reportFingerprint([a, a, b]))
+})
+
+test('repeat detection finds carried-over sections and ignores same-date copies and equal totals alone', () => {
+  const row = { member: '00123', first: 'Test', last: 'Member', kind: 'Guest', cents: 500,
+    method: 'Visa (0004)', rep: 'NV', source_row: 'Sales (2)!8' }
+  const second = { ...row, member: '00456', cents: 250, source_row: 'Sales (2)!9' }
+  const blank = { ...row, cents: null, source_row: 'Sales (2)!10' }
+  const report = (date, rows) => ({ date, sections: summarizeSalesSections(rows) })
+  const a = report('2026-11-07', [row, second, blank])
+  const pdf = report(a.date, [second, row, blank].map((entry, index) => ({ ...entry, source_row: 'PDF p2!' + index })))
+  const near = report('2026-11-12', [row, second, { ...row, source_row: 'Sales!8' }])
+  const different = report('2026-11-19', [{ ...row, member: '00789' }, second])
+  assert.deepEqual(repeatedSalesSections([a, pdf, different]), [])
+  const [group] = repeatedSalesSections([a, pdf, near, different])
+  assert.deepEqual(group.map(({ report, section }) => [report.date, section.label, section.count]), [
+    ['2026-11-07', 'Sales (2)', 3], ['2026-11-07', 'PDF p2', 3], ['2026-11-12', 'Sales (2)', 2]
+  ])
 })
