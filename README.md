@@ -54,6 +54,8 @@ A missing dashboard password block all dashboard routes. Missing database config
 
 Migration 001 is applied on jolly-tooth-40477721, branch br-muddy-lake-avm39adn. For isolated testing, use a separate database with the same migration and fake receipts only. Run npm test for local password and SQL tests.
 
+Apply migration 006 to the target database before deploying the guest entry form. It allows paid unaffiliated guests to have a blank member number in linked receipts.
+
 For a Vercel preview, configure the shared password and isolated database for Preview. Sign in as src, save a fake receipt, check daily totals and member search, and select Delete. Cancel the first confirmation and verify the receipt remains. Accept the second confirmation and verify it disappears. Confirm signed-out visits and direct API requests cannot read or change the log.
 
 Receipt times default to Eastern time when the page opens. Saved time comes from Postgres. Member lookup spans all dates. Import CSV identifier columns as text in spreadsheets to retain leading zeros.

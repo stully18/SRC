@@ -21,6 +21,12 @@ test('required receipt fields, exact cents and DST', () => {
     assert.equal(free.cents,0)
     assert.equal(free.brand,undefined)
   }
+  assert.equal(parse({membership:'Guest Affiliated',amount:'99.99'}).cents,500)
+  assert.throws(() => parse({membership:'Guest Affiliated',member:''}))
+  assert.throws(() => parse({membership:'Full-Time Undergraduate',member:''}))
+  const guest = parse({membership:'Guest Not Affiliated',member:'',amount:''})
+  assert.equal(guest.member,null)
+  assert.equal(guest.cents,1500)
 })
 
 test('shared-password gate, sign in, sale, daily report, member CSV and logout', async t => {
@@ -60,7 +66,7 @@ test('shared-password gate, sign in, sale, daily report, member CSV and logout',
   assert.match(await (await call('/',cookie)).text(),/Shift board/)
   const saved = await call('/production',cookie,fake)
   assert.equal(saved.headers.get('location'),'/production?day=2026-03-08')
-  assert.deepEqual(queries[0].params,['0012','AB','Visa','0003','01','03','02','1209','2026-03-08T06:59:00Z','2026-03-08','Test','Member','Pool Only'])
+  assert.deepEqual(queries[0].params,['0012','AB','Visa','0003','01','03','02','1209','2026-03-08T06:59:00Z','false','2026-03-08','Test','Member','Pool Only'])
   assert.match(queries[0].query,/WITH saved_receipt[\s\S]*INSERT INTO public.production_transactions[\s\S]*INSERT INTO public.dpr_entries/)
   const report = await (await call('/production?day=2026-03-08',cookie)).text()
   assert.match(report,/Mar 8, 2026, 1:59 AM/)

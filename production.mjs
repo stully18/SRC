@@ -6,14 +6,28 @@ const pageScript = `const membership = document.querySelector('#membership-type'
 if (membership) {
   const payment = document.querySelector('#payment-fields')
   const notice = document.querySelector('#free-entry')
+  const member = document.querySelector('#entry-member')
+  const memberLabel = document.querySelector('#entry-member-label')
+  const amount = payment.querySelector('[name="amount"]')
   function updatePaymentFields() {
-    const isFree = membership.selectedOptions[0]?.hasAttribute('data-free') ?? false
+    const option = membership.selectedOptions[0]
+    const isFree = option.hasAttribute('data-free')
+    const guestPrice = option.dataset.guestPrice
+    member.required = !option.hasAttribute('data-no-member-required')
+    memberLabel.textContent = member.required ? 'Member number' : 'Member number (optional)'
+    if (guestPrice) amount.value = guestPrice
+    else if (amount.readOnly) amount.value = ''
+    amount.readOnly = Boolean(guestPrice)
     payment.hidden = payment.disabled = isFree
     notice.hidden = !isFree
   }
   membership.addEventListener('change', updatePaymentFields)
   updatePaymentFields()
 }
+const activityDate = document.querySelector('#activity-date')
+activityDate?.addEventListener('change', () => {
+  if (activityDate.value && activityDate.validity.valid) activityDate.form.requestSubmit()
+})
 document.addEventListener('submit', event => {
   if (event.target.matches('.delete-sale') && !window.confirm(event.target.dataset.confirm)) {
     event.preventDefault()
@@ -55,8 +69,9 @@ const scriptHash = createHash('sha256').update(pageScript).digest('base64')
 const zone = 'America/New_York'
 const brands = ['Visa', 'Mastercard', 'American Express', 'Discover', 'Other']
 const membershipTypes = ['Pool Only', 'Community Member', 'Full-Time Undergraduate', 'Full-Time Graduate',
-  'Full-Time Faculty', 'Part-Time Faculty', 'White Pines Apartments', 'Add-On']
+  'Full-Time Faculty', 'Part-Time Faculty', 'White Pines Apartments', 'Add-On', 'Guest Affiliated', 'Guest Not Affiliated']
 const freeMemberships = new Set(['Full-Time Undergraduate', 'Full-Time Graduate'])
+const guestPrices = new Map([['Guest Affiliated', 500], ['Guest Not Affiliated', 1500]])
 const paymentFields = [
   ['last', 'Last four card digits', 'maxlength="4" inputmode="numeric" pattern="[0-9]{4}"'],
   ['batch', 'Batch number'], ['sequence', 'Sequence number'], ['invoice', 'Invoice number'],
@@ -79,24 +94,27 @@ export function sale(form) {
   const get = key => (form.get(key) ?? '').trim()
   const [member, first, lastName, membership, initials, time] = ['member', 'first', 'lastName', 'membership', 'rep', 'receipt'].map(get)
   const identifier = /^[A-Za-z0-9][A-Za-z0-9._/-]{0,63}$/
-  if (!identifier.test(member) || ![first, lastName].every(name => name && name.length <= 80)
+  const unaffiliatedGuest = membership === 'Guest Not Affiliated'
+  if ((member || !unaffiliatedGuest) && !identifier.test(member)) throw new RangeError()
+  if (![first, lastName].every(name => name && name.length <= 80)
       || !membershipTypes.includes(membership) || !/^[a-zA-Z]{1,8}$/.test(initials)
       || !/^\d{4}-\d\d-\d\dT\d\d:\d\d$/.test(time)) throw new RangeError()
   const wall = Temporal.PlainDateTime.from(time)
   const receipt = wall.toZonedDateTime(zone, { disambiguation: 'earlier' })
   if (!receipt.toPlainDateTime().equals(wall)) throw new RangeError()
-  const entry = { member, first, lastName, membership, rep: initials.toUpperCase(), receipt }
+  const entry = { member: member || null, first, lastName, membership, rep: initials.toUpperCase(), receipt }
   if (freeMemberships.has(membership)) return { ...entry, cents: 0 }
 
   const [last, batch, sequence, invoice, amount] = paymentFields.map(([key]) => get(key))
   const brand = get('brand')
+  const guestPrice = guestPrices.get(membership)
   if (![batch, sequence, invoice].every(value => identifier.test(value))
       || !brands.includes(brand) || !/^\d{4}$/.test(last)
-      || !/^\d{1,8}(\.\d{1,2})?$/.test(amount)) throw new RangeError()
+      || (guestPrice === undefined && !/^\d{1,8}(\.\d{1,2})?$/.test(amount))) throw new RangeError()
   const [whole, fraction = ''] = amount.split('.')
-  const cents = Number(whole) * 100 + Number(fraction.padEnd(2, '0'))
+  const cents = guestPrice ?? (Number(whole) * 100 + Number(fraction.padEnd(2, '0')))
   if (!cents || cents > 2147483647) throw new RangeError()
-  return { ...entry, brand, last, batch, sequence, invoice, cents }
+  return { ...entry, brand, last, batch, sequence, invoice, cents, unaffiliatedGuest }
 }
 
 export async function production(request, response, url, form, escape, page) {
@@ -136,7 +154,7 @@ export async function production(request, response, url, form, escape, page) {
       try { entry = sale(form) } catch {
         return html(400, '<p role="alert">Go back and check the member details, membership type, and Eastern entry time. Paid entries also need card and receipt details and a positive amount with at most two decimals.</p>')
       }
-      const { member, first, lastName, membership, rep, brand, last, batch, sequence, invoice, cents, receipt } = entry
+      const { member, first, lastName, membership, rep, brand, last, batch, sequence, invoice, cents, receipt, unaffiliatedGuest } = entry
       const date = receipt.toPlainDate().toString()
       if (!cents) {
         await sql`INSERT INTO public.dpr_entries
@@ -146,8 +164,8 @@ export async function production(request, response, url, form, escape, page) {
         await sql`WITH saved_receipt AS (
           INSERT INTO public.production_transactions
             (member_number, rep_initials, card_brand, card_last_four, batch_number, sequence_number,
-             invoice_number, sale_amount_cents, transaction_at)
-          VALUES (${member}, ${rep}, ${brand}, ${last}, ${batch}, ${sequence}, ${invoice}, ${cents}, ${receipt.toInstant().toString()})
+             invoice_number, sale_amount_cents, transaction_at, unaffiliated_guest)
+          VALUES (${member}, ${rep}, ${brand}, ${last}, ${batch}, ${sequence}, ${invoice}, ${cents}, ${receipt.toInstant().toString()}, ${unaffiliatedGuest})
           RETURNING id, member_number, rep_initials, card_brand, sale_amount_cents
         )
         INSERT INTO public.dpr_entries
@@ -250,12 +268,14 @@ export async function production(request, response, url, form, escape, page) {
       }
     </style><main class="report log">
     <section class="entry"><h3>New DPR entry</h3><form class="sale" method="post" action="/production" autocomplete="off">
-    <label>Member number<input name="member" maxlength="64" required></label>
+    <label><span id="entry-member-label">Member number</span><input id="entry-member" name="member" maxlength="64" required></label>
     <label>First name<input name="first" maxlength="80" required></label>
     <label>Last name<input name="lastName" maxlength="80" required></label>
     <label>Membership type<select id="membership-type" name="membership" required>
       <option value="">Select membership</option>
-      ${membershipTypes.map(type => `<option${freeMemberships.has(type) ? ' data-free' : ''}>${type}</option>`).join('')}
+      ${membershipTypes.map(type => `<option${freeMemberships.has(type) ? ' data-free' : ''}${
+        guestPrices.has(type) ? ' data-guest-price="' + dollars(guestPrices.get(type)) + '"' : ''}${
+        type === 'Guest Not Affiliated' ? ' data-no-member-required' : ''}>${type}</option>`).join('')}
     </select></label>
     <label>Rep initials<input name="rep" maxlength="8" pattern="[A-Za-z]{1,8}" required></label>
     <label class="receipt">Entry time (ET)<input type="datetime-local" name="receipt" required value="${time}"></label>
@@ -268,7 +288,8 @@ export async function production(request, response, url, form, escape, page) {
     <section><h3>${member ? 'Member '+escape(member)+' · All dates' : 'Daily totals · '+day+' ET'}</h3>
     <p>${rows.length} ${rows.length === 1 ? 'entry' : 'entries'} · <strong>$${dollars(total)} net</strong></p>
     ${rows.length ? `<p>${paid} paid · ${refunds} refunds · ${free} zero-dollar${missing ? ' · ' + missing + ' without an amount' : ''}</p>` : ''}
-    <div class="filters"><form><label>Activity date (ET)<input type="date" name="day" required value="${day}"></label><button>Show day</button></form>
+    <div class="filters"><form><label>Activity date (ET)<input id="activity-date" type="date" name="day" required value="${day}"></label>
+    <noscript><button>Show day</button></noscript></form>
     <form><label>Member number<input id="member-search" name="member" list="member-suggestions" autocomplete="off" required maxlength="64" value="${escape(member)}"></label>
     <datalist id="member-suggestions"></datalist><button>Find entries</button>
     <a href="/production?${escape(query.toString())}&amp;csv=1">Export CSV</a></form></div>
