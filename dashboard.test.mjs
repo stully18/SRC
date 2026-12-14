@@ -32,9 +32,11 @@ test('shared-password gate, sign in, sale, daily report, member CSV and logout',
   neonConfig.fetchFunction = async (_,opts) => {
     const query = JSON.parse(opts.body)
     queries.push(query)
-    const names = 'member_number rep_initials card_brand card_last_four batch_number sequence_number invoice_number sale_amount_cents transaction_at entered_at id'.split(' ')
-    return Response.json({fields:names.map((name,i)=>({name,dataTypeID:i<7?25:i===7?23:i===10?20:1184})),
-      rows:/INSERT|DELETE/.test(query.query)?[]:[['0012','AB','Visa','0003','01','03','02','1209','2026-03-08 06:59:00+00','2026-03-09 08:10:00+00','9007199254740993']]})
+    const names = 'member_number rep_initials card_brand card_last_four batch_number sequence_number invoice_number sale_amount_cents transaction_at entered_at id report_date_text first_name last_name membership_type payment_method source source_document source_row'.split(' ')
+    const manual = ['0012','AB','Visa','0003','01','03','02','1209','2026-03-08 06:59:00+00','2026-03-09 08:10:00+00','9007199254740993',null,null,null,null,null,'Manual receipt',null,null]
+    const dpr = ['0023',null,null,null,null,null,null,'0',null,'2026-03-09 08:10:00+00',null,'2026-03-08','Fake','Student','Undergraduate','Free','DPR','8 March.xlsx','Sales!8']
+    return Response.json({fields:names.map((name,i)=>({name,dataTypeID:i===7?23:i===10?20:i===8||i===9?1184:25})),
+      rows:/INSERT|DELETE/.test(query.query)?[]:query.query.includes('activity_day') && query.params.includes('2026-03-08') ? [manual,dpr] : [manual]})
   }
   for (const path of ['/','/employees','/pay-periods','/history','/production','/production?csv=1','/production?suggest=00','/api/dashboard?_dashboard=production&csv=1','/api/dashboard']) {
     assert.match(await (await call(path,'src_session=old')).text(),/name="username"/)
@@ -53,11 +55,16 @@ test('shared-password gate, sign in, sale, daily report, member CSV and logout',
   const report = await (await call('/production?day=2026-03-08',cookie)).text()
   assert.match(report,/Mar 8, 2026, 1:59 AM/)
   assert.doesNotMatch(report, /Second 1 a\.m\.|06:59:00\+00/)
-  assert.match(report,/1 sale · <strong>\$12.09/)
+  assert.match(report,/2 entries · <strong>\$12.09 net/)
+  assert.match(report,/1 paid · 0 refunds · 1 zero-dollar/)
+  assert.match(report,/Undergraduate/)
+  assert.equal((report.match(/>Delete receipt</g) ?? []).length,1)
   assert.match(queries[1].query,/America\/New_York/)
+  assert.match(queries[1].query,/LEFT JOIN public.production_transactions p ON p.id = d.receipt_id/)
+  assert.match(queries[1].query,/NOT EXISTS \(SELECT 1 FROM public.dpr_entries d WHERE d.receipt_id = p.id\)/)
   const csv = await (await call('/api/dashboard?_dashboard=production&member=0012&csv=1',cookie)).text()
   assert.match(csv,/"0012","AB","Visa","0003"/)
-  assert.deepEqual(queries[2].params,['0012'])
+  assert.deepEqual(queries[2].params,['0012','0012','0012'])
   assert.match(queries[2].query,/member_number = \$1/)
   assert.match(report,/Are you sure you want to delete this transaction/)
   assert.match(report,/value="9007199254740993"/)

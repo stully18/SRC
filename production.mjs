@@ -3,7 +3,7 @@ import { Temporal } from '@js-temporal/polyfill'
 import { neon } from '@neondatabase/serverless'
 
 const pageScript = `document.addEventListener('submit', event => {
-  if (event.target.matches('.delete-sale') && !window.confirm('Are you sure you want to delete this transaction?')) {
+  if (event.target.matches('.delete-sale') && !window.confirm(event.target.dataset.confirm)) {
     event.preventDefault()
   }
 })
@@ -48,7 +48,8 @@ const fields = [
   ['batch', 'Batch number'], ['sequence', 'Sequence number'], ['invoice', 'Invoice number'],
   ['amount', 'Sale amount ($)', 'inputmode="decimal" placeholder="0.00"']
 ]
-const headings = ['Receipt / report date (ET)', 'Saved (ET)', 'Member', 'Rep initials', 'Card', 'Last four', 'Batch', 'Sequence', 'Invoice', 'Amount ($)']
+const headings = ['Receipt / report date (ET)', 'Saved (ET)', 'Member', 'Rep initials', 'Card', 'Last four', 'Batch', 'Sequence', 'Invoice', 'Amount ($)',
+  'First name', 'Last name', 'Membership type', 'Payment method', 'Source', 'Source document', 'Source row']
 const dollars = cents => (cents / 100).toFixed(2)
 const displayTime = new Intl.DateTimeFormat('en-US', {
   timeZone: zone, month: 'short', day: 'numeric', year: 'numeric',
@@ -113,8 +114,11 @@ export async function production(request, response, url, form, escape, page) {
       const term = url.searchParams.get('suggest').trim()
       const matches = term && term.length <= 64 ? await sql`
         SELECT member_number FROM (
-          SELECT DISTINCT member_number FROM public.production_transactions
-          WHERE member_number IS NOT NULL AND strpos(lower(member_number), lower(${term})) > 0
+          SELECT member_number FROM public.production_transactions
+          WHERE strpos(lower(member_number), lower(${term})) > 0
+          UNION
+          SELECT member_number FROM public.dpr_entries
+          WHERE strpos(lower(member_number), lower(${term})) > 0
         ) matches
         ORDER BY (lower(member_number) = lower(${term})) DESC,
           (strpos(lower(member_number), lower(${term})) = 1) DESC, member_number
@@ -122,20 +126,52 @@ export async function production(request, response, url, form, escape, page) {
       return response.writeHead(200, { 'Content-Type': 'application/json; charset=utf-8' })
         .end(JSON.stringify(matches.map(row => row.member_number)))
     }
-    const filter = member ? sql`member_number = ${member}`
-      : sql`transaction_at >= (${day}::date::timestamp AT TIME ZONE 'America/New_York')
-        AND transaction_at < ((${day}::date + 1)::timestamp AT TIME ZONE 'America/New_York')
-         OR report_date = ${day}::date`
-    const rows = await sql`SELECT *, report_date::text AS report_date_text FROM public.production_transactions WHERE ${filter} ORDER BY transaction_at DESC NULLS LAST, report_date DESC, id DESC`
-    const values = rows.map(r => [r.transaction_at ? eastern(r.transaction_at) : r.report_date_text ?? '', eastern(r.entered_at), r.member_number ?? '',
-      r.rep_initials ?? '', r.card_brand, r.card_last_four ?? '', r.batch_number ?? '', r.sequence_number ?? '', r.invoice_number ?? '', dollars(r.sale_amount_cents)])
+    const dprFilter = member ? sql`d.member_number = ${member}
+      OR (d.member_number IS NULL AND p.member_number = ${member})` : sql`d.report_date = ${day}::date`
+    const receiptFilter = member ? sql`p.member_number = ${member}`
+      : sql`p.report_date = ${day}::date OR (p.report_date IS NULL
+        AND p.transaction_at >= (${day}::date::timestamp AT TIME ZONE 'America/New_York')
+        AND p.transaction_at < ((${day}::date + 1)::timestamp AT TIME ZONE 'America/New_York'))`
+    const rows = await sql`
+      SELECT * FROM (
+        SELECT d.report_date AS activity_day, d.report_date::text AS report_date_text,
+          p.transaction_at, COALESCE(p.entered_at, d.imported_at) AS entered_at,
+          COALESCE(d.member_number, p.member_number) AS member_number,
+          COALESCE(d.rep_initials, p.rep_initials) AS rep_initials,
+          p.card_brand, p.card_last_four, p.batch_number, p.sequence_number, p.invoice_number,
+          COALESCE(d.amount_cents, p.sale_amount_cents) AS sale_amount_cents, d.first_name, d.last_name, d.membership_type,
+          d.payment_method, d.source_document, d.source_row, 'DPR' AS source,
+          p.id, d.id AS sort_id
+        FROM public.dpr_entries d
+        LEFT JOIN public.production_transactions p ON p.id = d.receipt_id
+        WHERE ${dprFilter}
+        UNION ALL
+        SELECT COALESCE(p.report_date, (p.transaction_at AT TIME ZONE 'America/New_York')::date),
+          p.report_date::text, p.transaction_at, p.entered_at, p.member_number, p.rep_initials,
+          p.card_brand, p.card_last_four, p.batch_number, p.sequence_number, p.invoice_number,
+          p.sale_amount_cents, NULL, NULL, NULL, NULL, NULL, p.dpr_source_row,
+          CASE WHEN p.report_date IS NULL THEN 'Manual receipt' ELSE 'Unlinked imported receipt' END,
+          p.id, p.id
+        FROM public.production_transactions p
+        WHERE (${receiptFilter})
+          AND NOT EXISTS (SELECT 1 FROM public.dpr_entries d WHERE d.receipt_id = p.id)
+      ) daily_activity
+      ORDER BY activity_day DESC, transaction_at DESC NULLS LAST, entered_at DESC, source, sort_id DESC`
+    const values = rows.map(r => [r.transaction_at ? eastern(r.transaction_at) : r.report_date_text, eastern(r.entered_at), r.member_number,
+      r.rep_initials, r.card_brand, r.card_last_four, r.batch_number, r.sequence_number, r.invoice_number,
+      r.sale_amount_cents == null ? '' : dollars(r.sale_amount_cents),
+      r.first_name, r.last_name, r.membership_type, r.payment_method, r.source, r.source_document, r.source_row].map(value => value ?? ''))
     if (url.searchParams.has('csv')) {
-      const csv = [headings, ...values].map(row => row.map(v =>
-        '"' + v.replace(/^[\s]*[=+@-]/, "'$&").replaceAll('"', '""') + '"').join(',')).join('\r\n')
+      const csv = [headings, ...values].map(row => row.map((v, index) =>
+        '"' + (index === 9 ? v : v.replace(/^[\s]*[=+@-]/, "'$&")).replaceAll('"', '""') + '"').join(',')).join('\r\n')
       return response.writeHead(200, { 'Content-Type': 'text/csv; charset=utf-8',
         'Content-Disposition': 'attachment; filename="production.csv"' }).end(csv + '\r\n')
     }
-    const total = rows.reduce((sum, r) => sum + r.sale_amount_cents, 0)
+    const total = rows.reduce((sum, r) => sum + (r.sale_amount_cents ?? 0), 0)
+    const paid = rows.filter(r => r.sale_amount_cents > 0).length
+    const refunds = rows.filter(r => r.sale_amount_cents < 0).length
+    const free = rows.filter(r => r.sale_amount_cents === 0).length
+    const missing = rows.length - paid - refunds - free
     const time = now.toPlainDateTime().toString({ smallestUnit: 'minute' })
     html(200, `<style>
       body:has(.log) { max-width:90rem }
@@ -165,18 +201,20 @@ export async function production(request, response, url, form, escape, page) {
     <label class="receipt">Receipt time (ET)<input type="datetime-local" name="receipt" required value="${time}"></label>
     <button class="save">Save sale</button></form></section>
     <section><h3>${member ? 'Member '+escape(member)+' · All dates' : 'Daily totals · '+day+' ET'}</h3>
-    <p>${rows.length} ${rows.length === 1 ? "sale" : "sales"} · <strong>$${dollars(total)}</strong></p>
-    <div class="filters"><form><label>Receipt date<input type="date" name="day" required value="${day}"></label><button>Show day</button></form>
+    <p>${rows.length} ${rows.length === 1 ? 'entry' : 'entries'} · <strong>$${dollars(total)} net</strong></p>
+    ${rows.length ? `<p>${paid} paid · ${refunds} refunds · ${free} zero-dollar${missing ? ' · ' + missing + ' without an amount' : ''}</p>` : ''}
+    <div class="filters"><form><label>Activity date (ET)<input type="date" name="day" required value="${day}"></label><button>Show day</button></form>
     <form><label>Member number<input id="member-search" name="member" list="member-suggestions" autocomplete="off" required maxlength="64" value="${escape(member)}"></label>
-    <datalist id="member-suggestions"></datalist><button>Find sales</button>
+    <datalist id="member-suggestions"></datalist><button>Find entries</button>
     <a href="/production?${escape(query.toString())}&amp;csv=1">Export CSV</a></form></div>
     <div class="scroll"><table><thead><tr>${headings.map(h => '<th>'+h+'</th>').join('')}<th>Actions</th></tr></thead>
     <tbody>${values.map((row, index) => `<tr>${row.map((v, column) => '<td>'+escape(column === 1 ? displayTime.format(rows[index].entered_at) : column === 0 && rows[index].transaction_at ? displayTime.format(rows[index].transaction_at) : v)+'</td>').join('')}
-    <td><form class="delete-sale" method="post" action="/production?${escape(query.toString())}">
+    <td>${rows[index].id == null ? '' : `<form class="delete-sale" method="post" action="/production?${escape(query.toString())}"
+    data-confirm="Are you sure you want to delete this transaction?${rows[index].source === 'DPR' ? ' The imported DPR entry will remain.' : ''}">
     <input type="hidden" name="id" value="${escape(rows[index].id)}">
-    <button name="action" value="delete-sale">Delete</button></form></td>
+    <button name="action" value="delete-sale">Delete receipt</button></form>`}</td>
     </tr>`).join('')}</tbody></table></div>
-    ${rows.length ? '' : '<p>No sales found.</p>'}</section></main><script>${pageScript}</script>`)
+    ${rows.length ? '' : '<p>No entries found.</p>'}</section></main><script>${pageScript}</script>`)
   } catch {
     html(503, '<p role="alert">Production Log unavailable. Check the log before retrying a sale.</p>')
   }
