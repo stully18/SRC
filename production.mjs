@@ -51,7 +51,7 @@ const fields = [
 const headings = ['Receipt / report date (ET)', 'Saved (ET)', 'Member', 'Rep initials', 'Card', 'Last four', 'Batch', 'Sequence', 'Invoice', 'Amount ($)',
   'First name', 'Last name', 'Membership type', 'Payment method', 'Source', 'Source document', 'Source row']
 const tableColumns = ['Member', 'First name', 'Last name', 'Membership type', 'Amount ($)', 'Rep initials',
-  'Receipt / report date (ET)', 'Payment method', 'Card', 'Last four', 'Batch', 'Sequence', 'Invoice', 'Source']
+  'Receipt / report date (ET)', 'Payment method', 'Last four', 'Batch', 'Sequence', 'Invoice', 'Source']
   .map(heading => ({ heading: heading === 'Member' ? 'Member number' : heading, index: headings.indexOf(heading) }))
 const dollars = cents => (cents / 100).toFixed(2)
 const displayTime = new Intl.DateTimeFormat('en-US', {
@@ -191,8 +191,10 @@ export async function production(request, response, url, form, escape, page) {
       .log .save { grid-column:1/-1; justify-self:center; min-width:10rem }
       .log .filters { display:flex; flex-wrap:wrap; justify-content:center; align-items:end; gap:.75rem 1.25rem }
       .log .scroll { overflow:auto }
-      .log th,.log td { text-align:center; padding:.55rem .5rem; white-space:nowrap }
+      .log table { width:auto; margin-inline:auto }
+      .log th,.log td { text-align:left; vertical-align:middle; padding:.3rem .4rem; white-space:nowrap }
       .log .delete-sale { margin:0 }
+      .log .delete-sale button { min-height:2rem; padding:.25rem .45rem }
       @media (max-width:620px) {
         .log .sale { grid-template-columns:repeat(2,minmax(0,1fr)) }
         .log .receipt { grid-column:1/-1 }
@@ -211,13 +213,21 @@ export async function production(request, response, url, form, escape, page) {
     <datalist id="member-suggestions"></datalist><button>Find entries</button>
     <a href="/production?${escape(query.toString())}&amp;csv=1">Export CSV</a></form></div>
     <div class="scroll"><table><thead><tr>${tableColumns.map(({ heading }) => '<th>'+heading+'</th>').join('')}<th>Actions</th></tr></thead>
-    <tbody>${values.map((row, index) => `<tr>${tableColumns.map(({ index: column }) =>
-      '<td>'+escape(column === 0 && rows[index].transaction_at ? displayTime.format(rows[index].transaction_at) : row[column])+'</td>').join('')}
+    <tbody>${values.map((row, index) => {
+      const receipt = rows[index]
+      const method = receipt.payment_method || receipt.card_brand || ''
+      const card = /^(Visa|Mastercard|Discover|AMEX|American Express)\s*\((\d{4})\)$/i.exec(method)
+      const display = [...row]
+      if (receipt.transaction_at) display[0] = displayTime.format(receipt.transaction_at)
+      display[13] = card?.[1] ?? method
+      display[5] = receipt.card_last_four ?? card?.[2] ?? ''
+      return `<tr>${tableColumns.map(({ index: column }) => '<td>'+escape(display[column])+'</td>').join('')}
     <td>${rows[index].id == null ? '' : `<form class="delete-sale" method="post" action="/production?${escape(query.toString())}"
     data-confirm="Are you sure you want to delete this transaction?${rows[index].source === 'DPR' ? ' The imported DPR entry will remain.' : ''}">
     <input type="hidden" name="id" value="${escape(rows[index].id)}">
     <button name="action" value="delete-sale">Delete receipt</button></form>`}</td>
-    </tr>`).join('')}</tbody></table></div>
+    </tr>`
+    }).join('')}</tbody></table></div>
     ${rows.length ? '' : '<p>No entries found.</p>'}</section></main><script>${pageScript}</script>`)
   } catch {
     html(503, '<p role="alert">Production Log unavailable. Check the log before retrying a sale.</p>')

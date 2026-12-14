@@ -35,8 +35,11 @@ test('shared-password gate, sign in, sale, daily report, member CSV and logout',
     const names = 'member_number rep_initials card_brand card_last_four batch_number sequence_number invoice_number sale_amount_cents transaction_at entered_at id report_date_text first_name last_name membership_type payment_method source source_document source_row'.split(' ')
     const manual = ['0012','AB','Visa','0003','01','03','02','1209','2026-03-08 06:59:00+00','2026-03-09 08:10:00+00','9007199254740993',null,null,null,null,null,'Manual receipt',null,null]
     const dpr = ['0023',null,null,null,null,null,null,'0',null,'2026-03-09 08:10:00+00',null,'2026-03-08','Fake','Student','Undergraduate','Free','DPR','8 March.xlsx','Sales!8']
+    const refund = [...dpr]
+    refund[7] = '-100'
+    refund[15] = 'AMEX (0004)'
     return Response.json({fields:names.map((name,i)=>({name,dataTypeID:i===7?23:i===10?20:i===8||i===9?1184:25})),
-      rows:/INSERT|DELETE/.test(query.query)?[]:query.query.includes('activity_day') && query.params.includes('2026-03-08') ? [manual,dpr] : [manual]})
+      rows:/INSERT|DELETE/.test(query.query)?[]:query.query.includes('activity_day') && query.params.includes('2026-03-08') ? [manual,dpr,refund] : [manual]})
   }
   for (const path of ['/','/employees','/pay-periods','/history','/production','/production?csv=1','/production?suggest=00','/api/dashboard?_dashboard=production&csv=1','/api/dashboard']) {
     assert.match(await (await call(path,'src_session=old')).text(),/name="username"/)
@@ -55,11 +58,14 @@ test('shared-password gate, sign in, sale, daily report, member CSV and logout',
   const report = await (await call('/production?day=2026-03-08',cookie)).text()
   assert.match(report,/Mar 8, 2026, 1:59 AM/)
   assert.doesNotMatch(report, /Second 1 a\.m\.|06:59:00\+00/)
-  assert.match(report,/2 entries · <strong>\$12.09 net/)
-  assert.match(report,/1 paid · 0 refunds · 1 zero-dollar/)
+  assert.match(report,/3 entries · <strong>\$11.09 net/)
+  assert.match(report,/1 paid · 1 refunds · 1 zero-dollar/)
   assert.match(report,/Undergraduate/)
   assert.match(report,/<th>Member number<\/th><th>First name<\/th><th>Last name<\/th><th>Membership type<\/th><th>Amount \(\$\)<\/th><th>Rep initials<\/th>/)
-  assert.match(report,/<th>Payment method<\/th><th>Card<\/th><th>Last four<\/th>/)
+  assert.match(report,/<th>Payment method<\/th><th>Last four<\/th>/)
+  assert.doesNotMatch(report,/<th>Card<\/th>|AMEX \(0004\)/)
+  assert.match(report,/<td>Visa<\/td><td>0003<\/td>/)
+  assert.match(report,/<td>AMEX<\/td><td>0004<\/td>/)
   assert.match(report,/<tr><td>0023<\/td><td>Fake<\/td><td>Student<\/td><td>Undergraduate<\/td><td>0\.00<\/td><td><\/td><td>2026-03-08<\/td><td>Free<\/td>/)
   assert.doesNotMatch(report,/<th>(Saved \(ET\)|Source document|Source row)<\/th>|8 March\.xlsx|Sales!8/)
   assert.equal((report.match(/>Delete receipt</g) ?? []).length,1)
