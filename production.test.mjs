@@ -27,11 +27,11 @@ test('stats reject reversed, impossible, partial, and oversized ranges', () => {
 test('membership stats merge every guest variant and spelling variants of other types', () => {
   const row = (membership, entries, paid, net) => ({ membership, entries: String(entries), paid: String(paid), net: String(net) })
   const types = groupMemberships([
-    row('Undergraduate', 65, 0, 0), row('undergraduate', 1, 0, 0), row('Add on', 1, 1, 26913), row('Add-On', 2, 2, 2000),
+    row('Undergraduate', 65, 0, 0), row('undergraduate', 1, 0, 0), row('Full-Time Undergraduate', 4, 0, 0), row('Undergrad', 2, 0, 0), row('Add on', 1, 1, 26913), row('Add-On', 2, 2, 2000),
     row('Guest (Davison M.)', 1, 1, 500), row('Guest(Angela Maza)', 1, 1, 500), row('Guest Not Affiliated', 1, 1, 1500),
     row('Not recorded', 3, 3, 900)
   ])
   assert.deepEqual(types.map(({ name, entries, paid, net }) => [name, entries, paid, net]), [
-    ['Undergraduate', 66, 0, 0], ['Add-On', 3, 3, 28913], ['Guest', 3, 3, 2500], ['Not recorded', 3, 3, 900]
+    ['Undergraduate', 72, 0, 0], ['Add-On', 3, 3, 28913], ['Guest', 3, 3, 2500], ['Not recorded', 3, 3, 900]
   ])
 })

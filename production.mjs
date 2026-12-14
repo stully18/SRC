@@ -95,7 +95,7 @@ const money = cents => new Intl.NumberFormat('en-US', { style: 'currency', curre
 export function groupMemberships(rows) {
   const groups = new Map()
   for (const { membership, entries, paid, net } of rows) {
-    const key = /guest/i.test(membership) ? 'guest' : membership.toLowerCase().replace(/[^a-z0-9]+/g, '')
+    const key = /guest/i.test(membership) ? 'guest' : /undergrad/i.test(membership) ? 'undergraduate' : membership.toLowerCase().replace(/[^a-z0-9]+/g, '')
     const group = groups.get(key) ?? { entries: 0, paid: 0, net: 0, spellings: new Map() }
     group.entries += Number(entries)
     group.paid += Number(paid)
@@ -104,7 +104,7 @@ export function groupMemberships(rows) {
     groups.set(key, group)
   }
   return [...groups].map(([key, { spellings, ...totals }]) => ({
-    name: key === 'guest' ? 'Guest' : [...spellings].sort((a, b) => b[1] - a[1] || a[0].localeCompare(b[0]))[0][0],
+    name: key === 'guest' ? 'Guest' : key === 'undergraduate' ? 'Undergraduate' : [...spellings].sort((a, b) => b[1] - a[1] || a[0].localeCompare(b[0]))[0][0],
     ...totals
   })).sort((a, b) => b.entries - a.entries || a.name.localeCompare(b.name))
 }
