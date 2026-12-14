@@ -2,7 +2,19 @@ import { createHash } from 'node:crypto'
 import { Temporal } from '@js-temporal/polyfill'
 import { neon } from '@neondatabase/serverless'
 
-const pageScript = `document.addEventListener('submit', event => {
+const pageScript = `const membership = document.querySelector('#membership-type')
+if (membership) {
+  const payment = document.querySelector('#payment-fields')
+  const notice = document.querySelector('#free-entry')
+  function updatePaymentFields() {
+    const isFree = membership.selectedOptions[0]?.hasAttribute('data-free') ?? false
+    payment.hidden = payment.disabled = isFree
+    notice.hidden = !isFree
+  }
+  membership.addEventListener('change', updatePaymentFields)
+  updatePaymentFields()
+}
+document.addEventListener('submit', event => {
   if (event.target.matches('.delete-sale') && !window.confirm(event.target.dataset.confirm)) {
     event.preventDefault()
   }
@@ -42,8 +54,10 @@ const scriptHash = createHash('sha256').update(pageScript).digest('base64')
 
 const zone = 'America/New_York'
 const brands = ['Visa', 'Mastercard', 'American Express', 'Discover', 'Other']
-const fields = [
-  ['member', 'Member number'], ['rep', 'Rep initials', 'maxlength="8" pattern="[A-Za-z]{1,8}"'],
+const membershipTypes = ['Pool Only', 'Community Member', 'Full-Time Undergraduate', 'Full-Time Graduate',
+  'Full-Time Faculty', 'Part-Time Faculty', 'White Pines Apartments', 'Add-On']
+const freeMemberships = new Set(['Full-Time Undergraduate', 'Full-Time Graduate'])
+const paymentFields = [
   ['last', 'Last four card digits', 'maxlength="4" inputmode="numeric" pattern="[0-9]{4}"'],
   ['batch', 'Batch number'], ['sequence', 'Sequence number'], ['invoice', 'Invoice number'],
   ['amount', 'Sale amount ($)', 'inputmode="decimal" placeholder="0.00"']
@@ -63,19 +77,26 @@ const eastern = instant => Temporal.Instant.from(instant.toISOString()).toZonedD
 
 export function sale(form) {
   const get = key => (form.get(key) ?? '').trim()
-  const [member, initials, last, batch, sequence, invoice, amount] = fields.map(([key]) => get(key))
-  const brand = get('brand')
-  if (![member, batch, sequence, invoice].every(value => /^[A-Za-z0-9][A-Za-z0-9._/-]{0,63}$/.test(value))
-      || !/^[a-zA-Z]{1,8}$/.test(initials) || !brands.includes(brand) || !/^\d{4}$/.test(last)
-      || !/^\d{1,8}(\.\d{1,2})?$/.test(amount)) throw new RangeError()
-  const [whole, fraction = ''] = amount.split('.')
-  const cents = Number(whole) * 100 + Number(fraction.padEnd(2, '0'))
-  const time = get('receipt')
-  if (!cents || cents > 2147483647 || !/^\d{4}-\d\d-\d\dT\d\d:\d\d$/.test(time)) throw new RangeError()
+  const [member, first, lastName, membership, initials, time] = ['member', 'first', 'lastName', 'membership', 'rep', 'receipt'].map(get)
+  const identifier = /^[A-Za-z0-9][A-Za-z0-9._/-]{0,63}$/
+  if (!identifier.test(member) || ![first, lastName].every(name => name && name.length <= 80)
+      || !membershipTypes.includes(membership) || !/^[a-zA-Z]{1,8}$/.test(initials)
+      || !/^\d{4}-\d\d-\d\dT\d\d:\d\d$/.test(time)) throw new RangeError()
   const wall = Temporal.PlainDateTime.from(time)
   const receipt = wall.toZonedDateTime(zone, { disambiguation: 'earlier' })
   if (!receipt.toPlainDateTime().equals(wall)) throw new RangeError()
-  return { member, rep: initials.toUpperCase(), brand, last, batch, sequence, invoice, cents, receipt }
+  const entry = { member, first, lastName, membership, rep: initials.toUpperCase(), receipt }
+  if (freeMemberships.has(membership)) return { ...entry, cents: 0 }
+
+  const [last, batch, sequence, invoice, amount] = paymentFields.map(([key]) => get(key))
+  const brand = get('brand')
+  if (![batch, sequence, invoice].every(value => identifier.test(value))
+      || !brands.includes(brand) || !/^\d{4}$/.test(last)
+      || !/^\d{1,8}(\.\d{1,2})?$/.test(amount)) throw new RangeError()
+  const [whole, fraction = ''] = amount.split('.')
+  const cents = Number(whole) * 100 + Number(fraction.padEnd(2, '0'))
+  if (!cents || cents > 2147483647) throw new RangeError()
+  return { ...entry, brand, last, batch, sequence, invoice, cents }
 }
 
 export async function production(request, response, url, form, escape, page) {
@@ -93,24 +114,48 @@ export async function production(request, response, url, form, escape, page) {
   try {
     const sql = neon(process.env.DATABASE_URL)
     if (request.method === 'POST') {
-      if (form?.get('action') === 'delete-sale') {
+      const action = form?.get('action')
+      if (action === 'delete-sale' || action === 'delete-free-entry') {
         const id = form.get('id') ?? ''
         if (!/^[1-9][0-9]{0,18}$/.test(id) || BigInt(id) > 9223372036854775807n) {
           return html(400, '<p role="alert">Invalid transaction ID.</p>')
         }
-        await sql`DELETE FROM public.production_transactions WHERE id = ${id}::bigint`
+        if (action === 'delete-free-entry') {
+          await sql`DELETE FROM public.dpr_entries WHERE id = ${id}::bigint
+            AND source_document IS NULL AND receipt_id IS NULL AND amount_cents = 0 AND payment_method = 'Free'`
+        } else {
+          await sql.transaction([
+            sql`DELETE FROM public.dpr_entries d USING public.production_transactions p
+              WHERE p.id = ${id}::bigint AND p.report_date IS NULL AND d.receipt_id = p.id AND d.source_document IS NULL`,
+            sql`DELETE FROM public.production_transactions WHERE id = ${id}::bigint`
+          ])
+        }
         return response.writeHead(303, { Location: '/production?' + query }).end()
       }
       let entry
       try { entry = sale(form) } catch {
-        return html(400, '<p role="alert">Go back and check all fields. Use letters or digits for identifiers, a positive amount with at most two decimals and a valid Eastern receipt time.</p>')
+        return html(400, '<p role="alert">Go back and check the member details, membership type, and Eastern entry time. Paid entries also need card and receipt details and a positive amount with at most two decimals.</p>')
       }
-      const { member, rep, brand, last, batch, sequence, invoice, cents, receipt } = entry
-      await sql`INSERT INTO public.production_transactions
-        (member_number, rep_initials, card_brand, card_last_four, batch_number, sequence_number,
-         invoice_number, sale_amount_cents, transaction_at)
-        VALUES (${member}, ${rep}, ${brand}, ${last}, ${batch}, ${sequence}, ${invoice}, ${cents}, ${receipt.toInstant().toString()})`
-      return response.writeHead(303, { Location: '/production?day=' + receipt.toPlainDate().toString() }).end()
+      const { member, first, lastName, membership, rep, brand, last, batch, sequence, invoice, cents, receipt } = entry
+      const date = receipt.toPlainDate().toString()
+      if (!cents) {
+        await sql`INSERT INTO public.dpr_entries
+          (report_date, member_number, first_name, last_name, membership_type, rep_initials, payment_method, amount_cents)
+          VALUES (${date}::date, ${member}, ${first}, ${lastName}, ${membership}, ${rep}, 'Free', 0)`
+      } else {
+        await sql`WITH saved_receipt AS (
+          INSERT INTO public.production_transactions
+            (member_number, rep_initials, card_brand, card_last_four, batch_number, sequence_number,
+             invoice_number, sale_amount_cents, transaction_at)
+          VALUES (${member}, ${rep}, ${brand}, ${last}, ${batch}, ${sequence}, ${invoice}, ${cents}, ${receipt.toInstant().toString()})
+          RETURNING id, member_number, rep_initials, card_brand, sale_amount_cents
+        )
+        INSERT INTO public.dpr_entries
+          (report_date, member_number, first_name, last_name, membership_type, rep_initials, payment_method, amount_cents, receipt_id)
+        SELECT ${date}::date, member_number, ${first}, ${lastName}, ${membership}, rep_initials, card_brand, sale_amount_cents, id
+        FROM saved_receipt`
+      }
+      return response.writeHead(303, { Location: '/production?day=' + date }).end()
     }
     if (request.method !== 'GET') return response.writeHead(405).end()
     if (url.searchParams.has('suggest')) {
@@ -143,8 +188,9 @@ export async function production(request, response, url, form, escape, page) {
           COALESCE(d.rep_initials, p.rep_initials) AS rep_initials,
           p.card_brand, p.card_last_four, p.batch_number, p.sequence_number, p.invoice_number,
           COALESCE(d.amount_cents, p.sale_amount_cents) AS sale_amount_cents, d.first_name, d.last_name, d.membership_type,
-          d.payment_method, d.source_document, d.source_row, 'DPR' AS source,
-          p.id, d.id AS sort_id
+          d.payment_method, d.source_document, d.source_row,
+          CASE WHEN d.source_document IS NULL THEN 'Manual DPR' ELSE 'DPR' END AS source,
+          p.id, d.id AS sort_id, d.id AS dpr_id
         FROM public.dpr_entries d
         LEFT JOIN public.production_transactions p ON p.id = d.receipt_id
         WHERE ${dprFilter}
@@ -154,7 +200,7 @@ export async function production(request, response, url, form, escape, page) {
           p.card_brand, p.card_last_four, p.batch_number, p.sequence_number, p.invoice_number,
           p.sale_amount_cents, NULL, NULL, NULL, NULL, NULL, p.dpr_source_row,
           CASE WHEN p.report_date IS NULL THEN 'Manual receipt' ELSE 'Unlinked imported receipt' END,
-          p.id, p.id
+          p.id, p.id, NULL::bigint
         FROM public.production_transactions p
         WHERE (${receiptFilter})
           AND NOT EXISTS (SELECT 1 FROM public.dpr_entries d WHERE d.receipt_id = p.id)
@@ -187,7 +233,10 @@ export async function production(request, response, url, form, escape, page) {
       .log label { display:grid; gap:.35rem; font-size:.9rem; font-weight:600 }
       .log input,.log select,.log button { padding:.6rem; min-width:0; min-height:2.7rem }
       .log input,.log select { text-align:center }
-      .log .sale { display:grid; grid-template-columns:repeat(3,minmax(0,1fr)); gap:1rem }
+      .log .sale,.log .payment-fields:not([hidden]) { display:grid; grid-template-columns:repeat(3,minmax(0,1fr)); gap:1rem }
+      .log .payment-fields,.log .free-entry { grid-column:1/-1; margin:0 }
+      .log .payment-fields { border:0; padding:0; min-width:0 }
+      .log .payment-fields legend { margin:0 auto .65rem; font-weight:600 }
       .log .save { grid-column:1/-1; justify-self:center; min-width:10rem }
       .log .filters { display:flex; flex-wrap:wrap; justify-content:center; align-items:end; gap:.75rem 1.25rem }
       .log .scroll { overflow:auto }
@@ -196,15 +245,26 @@ export async function production(request, response, url, form, escape, page) {
       .log .delete-sale { margin:0 }
       .log .delete-sale button { min-height:2rem; padding:.25rem .45rem }
       @media (max-width:620px) {
-        .log .sale { grid-template-columns:repeat(2,minmax(0,1fr)) }
+        .log .sale,.log .payment-fields:not([hidden]) { grid-template-columns:repeat(2,minmax(0,1fr)) }
         .log .receipt { grid-column:1/-1 }
       }
     </style><main class="report log">
-    <section class="entry"><h3>New Sale</h3><form class="sale" method="post" action="/production" autocomplete="off">
-    ${fields.map(([name,label,attrs]) => `<label>${label}<input required name="${name}" ${attrs || 'maxlength="64"'}></label>`).join('')}
+    <section class="entry"><h3>New DPR entry</h3><form class="sale" method="post" action="/production" autocomplete="off">
+    <label>Member number<input name="member" maxlength="64" required></label>
+    <label>First name<input name="first" maxlength="80" required></label>
+    <label>Last name<input name="lastName" maxlength="80" required></label>
+    <label>Membership type<select id="membership-type" name="membership" required>
+      <option value="">Select membership</option>
+      ${membershipTypes.map(type => `<option${freeMemberships.has(type) ? ' data-free' : ''}>${type}</option>`).join('')}
+    </select></label>
+    <label>Rep initials<input name="rep" maxlength="8" pattern="[A-Za-z]{1,8}" required></label>
+    <label class="receipt">Entry time (ET)<input type="datetime-local" name="receipt" required value="${time}"></label>
+    <p class="free-entry" id="free-entry" role="status" hidden>Free membership · $0.00</p>
+    <fieldset class="payment-fields" id="payment-fields"><legend>Payment details</legend>
     <label>Card brand<select name="brand" required><option value="">Select brand</option>${brands.map(b => '<option>'+b+'</option>').join('')}</select></label>
-    <label class="receipt">Receipt time (ET)<input type="datetime-local" name="receipt" required value="${time}"></label>
-    <button class="save">Save sale</button></form></section>
+    ${paymentFields.map(([name,label,attrs]) => `<label>${label}<input required name="${name}" ${attrs || 'maxlength="64"'}></label>`).join('')}
+    </fieldset>
+    <button class="save">Save entry</button></form></section>
     <section><h3>${member ? 'Member '+escape(member)+' · All dates' : 'Daily totals · '+day+' ET'}</h3>
     <p>${rows.length} ${rows.length === 1 ? 'entry' : 'entries'} · <strong>$${dollars(total)} net</strong></p>
     ${rows.length ? `<p>${paid} paid · ${refunds} refunds · ${free} zero-dollar${missing ? ' · ' + missing + ' without an amount' : ''}</p>` : ''}
@@ -221,11 +281,15 @@ export async function production(request, response, url, form, escape, page) {
       if (receipt.transaction_at) display[0] = displayTime.format(receipt.transaction_at)
       display[13] = card?.[1] ?? method
       display[5] = receipt.card_last_four ?? card?.[2] ?? ''
+      const manualFree = receipt.source === 'Manual DPR' && receipt.id == null &&
+        receipt.sale_amount_cents === 0 && receipt.payment_method === 'Free'
+      const canDelete = manualFree || receipt.id != null
+      const deletesEntry = manualFree || receipt.source === 'Manual DPR'
       return `<tr>${tableColumns.map(({ index: column }) => '<td>'+escape(display[column])+'</td>').join('')}
-    <td>${rows[index].id == null ? '' : `<form class="delete-sale" method="post" action="/production?${escape(query.toString())}"
-    data-confirm="Are you sure you want to delete this transaction?${rows[index].source === 'DPR' ? ' The imported DPR entry will remain.' : ''}">
-    <input type="hidden" name="id" value="${escape(rows[index].id)}">
-    <button name="action" value="delete-sale">Delete receipt</button></form>`}</td>
+    <td>${canDelete ? `<form class="delete-sale" method="post" action="/production?${escape(query.toString())}"
+    data-confirm="Are you sure you want to delete this transaction?${receipt.source === 'DPR' ? ' The imported DPR entry will remain.' : ''}">
+    <input type="hidden" name="id" value="${escape(manualFree ? receipt.dpr_id : receipt.id)}">
+    <button name="action" value="${manualFree ? 'delete-free-entry' : 'delete-sale'}">Delete ${deletesEntry ? 'entry' : 'receipt'}</button></form>` : ''}</td>
     </tr>`
     }).join('')}</tbody></table></div>
     ${rows.length ? '' : '<p>No entries found.</p>'}</section></main><script>${pageScript}</script>`)

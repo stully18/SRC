@@ -6,7 +6,7 @@ import dashboard from './api/dashboard.js'
 import { sale } from './production.mjs'
 
 const fake = { member:'0012', rep:'ab', last:'0003', batch:'01', invoice:'02', sequence:'03',
-  amount:'12.09', brand:'Visa', receipt:'2026-03-08T01:59' }
+  amount:'12.09', brand:'Visa', receipt:'2026-03-08T01:59', first:'Test', lastName:'Member', membership:'Pool Only' }
 const parse = changes => sale(new URLSearchParams({...fake, ...changes}))
 test('required receipt fields, exact cents and DST', () => {
   for (const key of Object.keys(fake)) assert.throws(() => parse({[key]:''}))
@@ -16,6 +16,11 @@ test('required receipt fields, exact cents and DST', () => {
   assert.equal(parse({amount:'0.29'}).cents,29)
   const receipt = '2026-11-01T01:30'
   assert.equal(parse({receipt}).receipt.offset,'-04:00')
+  for (const membership of ['Full-Time Undergraduate','Full-Time Graduate']) {
+    const free = parse({membership, amount:'', brand:'', last:'', batch:'', sequence:'', invoice:''})
+    assert.equal(free.cents,0)
+    assert.equal(free.brand,undefined)
+  }
 })
 
 test('shared-password gate, sign in, sale, daily report, member CSV and logout', async t => {
@@ -32,6 +37,7 @@ test('shared-password gate, sign in, sale, daily report, member CSV and logout',
   neonConfig.fetchFunction = async (_,opts) => {
     const query = JSON.parse(opts.body)
     queries.push(query)
+    if (query.queries) return Response.json({results:query.queries.map(() => ({fields:[], rows:[]}))})
     const names = 'member_number rep_initials card_brand card_last_four batch_number sequence_number invoice_number sale_amount_cents transaction_at entered_at id report_date_text first_name last_name membership_type payment_method source source_document source_row'.split(' ')
     const manual = ['0012','AB','Visa','0003','01','03','02','1209','2026-03-08 06:59:00+00','2026-03-09 08:10:00+00','9007199254740993',null,null,null,null,null,'Manual receipt',null,null]
     const dpr = ['0023',null,null,null,null,null,null,'0',null,'2026-03-09 08:10:00+00',null,'2026-03-08','Fake','Student','Undergraduate','Free','DPR','8 March.xlsx','Sales!8']
@@ -54,7 +60,8 @@ test('shared-password gate, sign in, sale, daily report, member CSV and logout',
   assert.match(await (await call('/',cookie)).text(),/Shift board/)
   const saved = await call('/production',cookie,fake)
   assert.equal(saved.headers.get('location'),'/production?day=2026-03-08')
-  assert.deepEqual(queries[0].params,['0012','AB','Visa','0003','01','03','02','1209','2026-03-08T06:59:00Z'])
+  assert.deepEqual(queries[0].params,['0012','AB','Visa','0003','01','03','02','1209','2026-03-08T06:59:00Z','2026-03-08','Test','Member','Pool Only'])
+  assert.match(queries[0].query,/WITH saved_receipt[\s\S]*INSERT INTO public.production_transactions[\s\S]*INSERT INTO public.dpr_entries/)
   const report = await (await call('/production?day=2026-03-08',cookie)).text()
   assert.match(report,/Mar 8, 2026, 1:59 AM/)
   assert.doesNotMatch(report, /Second 1 a\.m\.|06:59:00\+00/)
@@ -83,13 +90,20 @@ test('shared-password gate, sign in, sale, daily report, member CSV and logout',
   assert.equal(queries.length,3)
   const deleted = await call('/production?member=0012',cookie,{action:'delete-sale',id:'9007199254740993'})
   assert.equal(deleted.headers.get('location'),'/production?member=0012')
-  assert.match(queries[3].query,/DELETE.*WHERE id = \$1::bigint/)
-  assert.deepEqual(queries[3].params,['9007199254740993'])
+  assert.match(queries[3].queries[0].query,/DELETE FROM public.dpr_entries/)
+  assert.match(queries[3].queries[1].query,/DELETE.*WHERE id = \$1::bigint/)
+  assert.deepEqual(queries[3].queries[1].params,['9007199254740993'])
   assert.match((await call('/',cookie,{action:'sign-out'})).headers.get('set-cookie'),/Max-Age=0/)
   const suggestions = await call('/production?suggest=00',cookie)
   assert.deepEqual(await suggestions.json(), ['0012'])
   assert.match(queries[4].query, /strpos.*member_number/)
   assert.ok(queries[4].params.every(value => value === '00'))
+  assert.match(report,/<option data-free>Full-Time Undergraduate<\/option>/)
+  const {amount, brand, last, batch, sequence, invoice, ...identity} = fake
+  const free = await call('/production',cookie,{...identity,membership:'Full-Time Graduate'})
+  assert.equal(free.status,303)
+  assert.match(queries[5].query,/INSERT INTO public.dpr_entries/)
+  assert.doesNotMatch(queries[5].query,/production_transactions/)
   delete process.env.DASHBOARD_PASSWORD
   assert.equal((await call('/',cookie)).status,503)
 })
