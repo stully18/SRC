@@ -2,7 +2,7 @@ import assert from 'node:assert/strict'
 import test from 'node:test'
 import { readFile } from 'node:fs/promises'
 import ExcelJS from 'exceljs'
-import { missingFieldWarnings, parseDpr } from './dpr.mjs'
+import { missingFieldWarnings, parseDpr, reportFingerprint } from './dpr.mjs'
 
 async function workbook(total = 5) {
   const book = new ExcelJS.Workbook()
@@ -56,4 +56,17 @@ test('historical rows retain known amounts and leave omitted details blank', asy
     { row: 'Sales (1)!8', fields: ['payment method', 'rep initials'] },
     { row: 'Sales (1)!9', fields: ['amount'] }
   ])
+})
+
+
+test('cross-format comparison ignores row order and source references but detects changed details', () => {
+  const a = { member: '00123', first: 'Test', last: 'Member', kind: 'Guest', cents: 500,
+    method: 'Visa (0004)', rep: 'NV', source_row: 'Sales!8' }
+  const b = { ...a, member: '00456', cents: 250 }
+  assert.equal(reportFingerprint([a, b]), reportFingerprint([
+    { ...b, first: 'TEST', source_row: 'PDF p1!2' },
+    { ...a, source_row: 'PDF p1!1' }
+  ]))
+  assert.notEqual(reportFingerprint([a, b]), reportFingerprint([{ ...a, method: 'Cash' }, b]))
+  assert.notEqual(reportFingerprint([a, b]), reportFingerprint([a, a, b]))
 })

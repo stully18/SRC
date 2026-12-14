@@ -134,7 +134,16 @@ export function importReport(sql, name, date, rows) {
   ])
 }
 
+export function reportFingerprint(rows) {
+  const normalized = rows.map(row => JSON.stringify([
+    row.member, row.first, row.last, row.kind, row.cents, row.method, row.rep
+  ].map(value => typeof value === 'string' ? clean(value).toLowerCase() : value))).sort()
+  return createHash('sha256').update(JSON.stringify(normalized)).digest('hex')
+}
+
 const script = `
+const months = ${JSON.stringify(months)}
+const reportDate = ${reportDate.toString()}
 const chooser = document.querySelector('#dpr-folder')
 const preview = document.querySelector('#dpr-preview')
 const save = document.querySelector('#dpr-save')
@@ -172,6 +181,7 @@ async function run(commit) {
       if (skipped) show(skipped + ' unsupported or temporary files skipped.')
     }
     const byDate = new Map()
+    const failedWorkbooks = new Set()
     for (const [index, entry] of files.entries()) {
       const file = entry.file
       status.textContent = (commit ? 'Importing ' : 'Checking ') + (index + 1) + ' of ' + files.length
@@ -194,20 +204,39 @@ async function run(commit) {
         }
       } catch (error) {
         failed++
+        if (!commit && /[.]xlsx$/i.test(file.name)) {
+          try { failedWorkbooks.add(reportDate(file.name)) } catch { /* Invalid filename already reported. */ }
+        }
         show(file.name + ' · ' + error.message)
       }
     }
     if (!commit) for (const [date, entries] of byDate) {
       const workbooks = entries.filter(entry => /[.]xlsx$/i.test(entry.file.name))
+      if (failedWorkbooks.has(date)) {
+        show(date + ' · Excel needs review. PDF will not be imported for this date.')
+        continue
+      }
       const preferred = workbooks.length ? workbooks : entries
       if (preferred.length > 1) {
         failed++
         show(date + ' · Multiple copies of the same format. None selected for import.')
-      } else {
-        const report = preferred[0]
-        if (entries.length > 1) show(date + ' · Using ' + report.file.name + '; PDF copy skipped.')
-        if (!report.existing && report.count) approved.push(report)
+        continue
       }
+      const report = preferred[0]
+      if (workbooks.length) for (const pdf of entries.filter(entry => /[.]pdf$/i.test(entry.file.name))) {
+        if (report.fingerprint === pdf.fingerprint) {
+          show(date + ' · PDF matches Excel. Only Excel will be used.')
+          continue
+        }
+        const differences = []
+        if (report.count !== pdf.count) differences.push('row count')
+        if (report.receipts !== pdf.receipts) differences.push('card receipt count')
+        if (report.cents !== pdf.cents) differences.push('total amount')
+        failed++
+        show(date + ' · PDF differs from Excel (' + (differences.join(', ') || 'row details') +
+          '). Only Excel will be used.')
+      }
+      if (!report.existing && report.count) approved.push(report)
     }
     if (commit) approved = []
     status.textContent = commit ? 'Import finished. ' + failed + ' files failed.'
@@ -259,7 +288,7 @@ export async function dpr(request, response, form, page) {
     }
     const [result] = await sql`SELECT EXISTS(SELECT 1 FROM public.dpr_entries WHERE report_date = ${date}::date) AS existing`
     const warnings = missingFieldWarnings(rows)
-    return send(200, { date, digest, count: rows.length, existing: result.existing,
+    return send(200, { date, digest, fingerprint: reportFingerprint(rows), count: rows.length, existing: result.existing,
       receipts: rows.filter(row => row.brand).length,
       incomplete: warnings.length, warnings: warnings.slice(0, 30),
       cents: rows.reduce((sum, row) => sum + (row.cents ?? 0), 0) })
