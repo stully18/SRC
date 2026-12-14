@@ -126,8 +126,8 @@ export async function production(request, response, url, form, escape, page) {
       : sql`transaction_at >= (${day}::date::timestamp AT TIME ZONE 'America/New_York')
         AND transaction_at < ((${day}::date + 1)::timestamp AT TIME ZONE 'America/New_York')
          OR report_date = ${day}::date`
-    const rows = await sql`SELECT * FROM public.production_transactions WHERE ${filter} ORDER BY transaction_at DESC NULLS LAST, report_date DESC, id DESC`
-    const values = rows.map(r => [r.transaction_at ? eastern(r.transaction_at) : r.report_date?.toISOString().slice(0, 10) ?? '', eastern(r.entered_at), r.member_number,
+    const rows = await sql`SELECT *, report_date::text AS report_date_text FROM public.production_transactions WHERE ${filter} ORDER BY transaction_at DESC NULLS LAST, report_date DESC, id DESC`
+    const values = rows.map(r => [r.transaction_at ? eastern(r.transaction_at) : r.report_date_text ?? '', eastern(r.entered_at), r.member_number,
       r.rep_initials, r.card_brand, r.card_last_four ?? '', r.batch_number ?? '', r.sequence_number ?? '', r.invoice_number ?? '', dollars(r.sale_amount_cents)])
     if (url.searchParams.has('csv')) {
       const csv = [headings, ...values].map(row => row.map(v =>
