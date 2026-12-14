@@ -90,6 +90,32 @@ const displayTime = new Intl.DateTimeFormat('en-US', {
 const eastern = instant => Temporal.Instant.from(instant.toISOString()).toZonedDateTimeISO(zone)
   .toString({ smallestUnit: 'second', timeZoneName: 'never' }).replace('T', ' ')
 
+const money = cents => new Intl.NumberFormat('en-US', { style: 'currency', currency: 'USD' }).format(cents / 100)
+
+export function statsRange(params, today) {
+  const monday = today.subtract({ days: today.dayOfWeek - 1 })
+  const lastMonthEnd = today.with({ day: 1 }).subtract({ days: 1 })
+  const presets = [
+    ['This week', monday, today],
+    ['Last week', monday.subtract({ days: 7 }), monday.subtract({ days: 1 })],
+    ['Last 4 weeks', monday.subtract({ days: 21 }), today],
+    ['This month', today.with({ day: 1 }), today],
+    ['Last month', lastMonthEnd.with({ day: 1 }), lastMonthEnd],
+    ['Year to date', today.with({ month: 1, day: 1 }), today]
+  ].map(([label, from, to]) => ({ label, from: from.toString(), to: to.toString() }))
+  const read = value => {
+    if (!/^\d{4}-\d\d-\d\d$/.test(value ?? '')) return null
+    try { return Temporal.PlainDate.from(value, { overflow: 'reject' }) } catch { return null }
+  }
+  const [rawFrom, rawTo] = [params.get('from'), params.get('to')]
+  if (!rawFrom && !rawTo) return { presets, from: presets[2].from, to: presets[2].to }
+  const [from, to] = [read(rawFrom), read(rawTo)]
+  if (!from || !to || Temporal.PlainDate.compare(from, to) > 0 || from.until(to, { largestUnit: 'days' }).days > 731) {
+    return { presets, error: 'Choose a valid start and end date, at most two years apart.' }
+  }
+  return { presets, from: from.toString(), to: to.toString() }
+}
+
 export function sale(form) {
   const get = key => (form.get(key) ?? '').trim()
   const [member, first, lastName, membership, initials, time] = ['member', 'first', 'lastName', 'membership', 'rep', 'receipt'].map(get)
@@ -192,6 +218,88 @@ export async function production(request, response, url, form, escape, page) {
       return response.writeHead(200, { 'Content-Type': 'application/json; charset=utf-8' })
         .end(JSON.stringify(matches.map(row => row.member_number)))
     }
+    if (url.searchParams.has('stats')) {
+      const range = statsRange(url.searchParams, now.toPlainDate())
+      if (range.error) return html(400, '<p role="alert">' + range.error + ' <a href="/production?stats=1">Back to stats</a></p>')
+      const { from, to } = range
+      const activity = sql`
+        SELECT d.report_date AS day, d.amount_cents AS cents,
+          COALESCE(NULLIF(btrim(d.membership_type), ''), 'Not recorded') AS membership
+        FROM public.dpr_entries d
+        WHERE d.report_date BETWEEN ${from}::date AND ${to}::date
+        UNION ALL
+        SELECT COALESCE(p.report_date, (p.transaction_at AT TIME ZONE 'America/New_York')::date),
+          p.sale_amount_cents, 'Not recorded'
+        FROM public.production_transactions p
+        WHERE NOT EXISTS (SELECT 1 FROM public.dpr_entries d WHERE d.receipt_id = p.id)
+          AND COALESCE(p.report_date, (p.transaction_at AT TIME ZONE 'America/New_York')::date)
+            BETWEEN ${from}::date AND ${to}::date`
+      const [weekRows, typeRows] = await sql.transaction([
+        sql`WITH activity AS (${activity})
+          SELECT (day - (extract(isodow FROM day)::int - 1))::text AS week, sum(cents) AS net,
+            coalesce(sum(cents) FILTER (WHERE cents > 0), 0) AS gross,
+            count(*) FILTER (WHERE cents > 0) AS paid, count(*) FILTER (WHERE cents < 0) AS refunds,
+            count(*) FILTER (WHERE cents = 0) AS free, count(*) AS entries
+          FROM activity GROUP BY 1 ORDER BY 1`,
+        sql`WITH activity AS (${activity})
+          SELECT membership, count(*) AS entries, count(*) FILTER (WHERE cents > 0) AS paid, sum(cents) AS net
+          FROM activity GROUP BY 1 ORDER BY count(*) DESC, membership`
+      ])
+      const byWeek = new Map(weekRows.map(r => [r.week, r]))
+      const weeks = []
+      const start = Temporal.PlainDate.from(from)
+      for (let week = start.subtract({ days: start.dayOfWeek - 1 }); Temporal.PlainDate.compare(week, Temporal.PlainDate.from(to)) <= 0; week = week.add({ days: 7 })) {
+        const r = byWeek.get(week.toString())
+        weeks.push({ week: week.toString(), net: Number(r?.net ?? 0), gross: Number(r?.gross ?? 0), paid: Number(r?.paid ?? 0),
+          refunds: Number(r?.refunds ?? 0), free: Number(r?.free ?? 0), entries: Number(r?.entries ?? 0) })
+      }
+      const types = typeRows.map(r => ({ name: r.membership, entries: Number(r.entries), paid: Number(r.paid), net: Number(r.net) }))
+      const sum = key => weeks.reduce((n, w) => n + w[key], 0)
+      const [net, paid, refunds, free, entries] = ['net', 'paid', 'refunds', 'free', 'entries'].map(sum)
+      const maxNet = Math.max(1, ...weeks.map(w => w.net))
+      const maxEntries = Math.max(1, ...types.map(t => t.entries))
+      const bar = (value, max) => '<span class="bar"><i style="width:' + Math.max(0, Math.round(value / max * 100)) + '%"></i></span>'
+      const kpi = (label, value) => '<div class="kpi"><strong>' + value + '</strong><span>' + label + '</span></div>'
+      return html(200, `<style>
+        body:has(.log) { max-width:90rem }
+        body:has(.log) > header { justify-content:center; text-align:center }
+        body:has(.log) .board-actions, body:has(.log) nav { justify-content:center }
+        .log { text-align:center }
+        .log section { margin:0 auto 1rem; padding:clamp(.85rem, 3vw, 1.5rem) }
+        .log label { display:grid; gap:.35rem; font-size:.9rem; font-weight:600 }
+        .log input,.log button { padding:.6rem; min-height:2.7rem; text-align:center }
+        .log .filters { display:flex; flex-wrap:wrap; justify-content:center; align-items:end; gap:.75rem 1.25rem }
+        .log .presets { display:flex; flex-wrap:wrap; justify-content:center; gap:.5rem; margin:.75rem 0 }
+        .log .presets a { padding:.35rem .8rem; border:1px solid currentColor; border-radius:999px; text-decoration:none }
+        .log .presets a[aria-current] { font-weight:700; text-decoration:underline }
+        .log .kpis { display:grid; grid-template-columns:repeat(auto-fit,minmax(9rem,1fr)); gap:.75rem; margin-top:1rem }
+        .log .kpi { display:grid; gap:.2rem; padding:.8rem; border:1px solid #0002; border-radius:.5rem }
+        .log .kpi strong { font-size:1.5rem; font-variant-numeric:tabular-nums }
+        .log .scroll { overflow:auto }
+        .log table { width:auto; margin-inline:auto }
+        .log table :is(th,td),.log table :is(th,td):last-child { text-align:center; vertical-align:middle; padding:.3rem .6rem; white-space:nowrap; font-variant-numeric:tabular-nums }
+        .log .bar { display:inline-block; width:8rem; height:.7rem; background:#0001; border-radius:999px; overflow:hidden; vertical-align:middle }
+        .log .bar i { display:block; height:100%; background:currentColor; opacity:.65 }
+      </style><main class="report log">
+      <section><h3>Stats · ${from} to ${to} ET</h3>
+      <div class="filters"><form><label>From<input type="date" name="from" required value="${from}"></label>
+        <label>To<input type="date" name="to" required value="${to}"></label>
+        <input type="hidden" name="stats" value="1"><button>Show stats</button></form>
+        <a href="/production">Back to Production Log</a></div>
+      <div class="presets">${range.presets.map(r => '<a href="/production?stats=1&amp;from=' + r.from + '&amp;to=' + r.to + '"'
+        + (r.from === from && r.to === to ? ' aria-current="true"' : '') + '>' + r.label + '</a>').join('')}</div>
+      <div class="kpis">${kpi('Net revenue', money(net))}${kpi('Entries', entries)}${kpi('Paid sales', paid)}
+        ${kpi('Average paid sale', paid ? money(sum('gross') / paid) : '—')}
+        ${kpi('Refunds', refunds)}${kpi('Free / $0 entries', free)}</div></section>
+      <section><h3>Revenue by week</h3><p>Weeks start Monday. Weeks at the edge of the range include only the selected days.</p>
+      <div class="scroll"><table><thead><tr><th>Week of</th><th>Net revenue</th><th></th><th>Entries</th><th>Paid</th><th>Refunds</th><th>Free</th></tr></thead>
+      <tbody>${weeks.map(w => '<tr><td>' + w.week + '</td><td>' + money(w.net) + '</td><td>' + bar(w.net, maxNet) + '</td><td>' + w.entries
+        + '</td><td>' + w.paid + '</td><td>' + w.refunds + '</td><td>' + w.free + '</td></tr>').join('')}</tbody></table></div></section>
+      <section><h3>Membership types</h3>${types.length ? `<div class="scroll"><table><thead><tr><th>Membership type</th><th>Entries</th><th></th><th>Share</th><th>Paid</th><th>Net revenue</th></tr></thead>
+      <tbody>${types.map(t => '<tr><td>' + escape(t.name) + '</td><td>' + t.entries + '</td><td>' + bar(t.entries, maxEntries) + '</td><td>'
+        + (entries ? Math.round(t.entries / entries * 100) : 0) + '%</td><td>' + t.paid + '</td><td>' + money(t.net) + '</td></tr>').join('')}</tbody></table></div>`
+        : '<p>No entries in this range.</p>'}</section></main>`)
+    }
     const dprFilter = member ? sql`d.member_number = ${member}
       OR (d.member_number IS NULL AND p.member_number = ${member})` : sql`d.report_date = ${day}::date`
     const receiptFilter = member ? sql`p.member_number = ${member}`
@@ -289,6 +397,7 @@ export async function production(request, response, url, form, escape, page) {
     <section><h3>${member ? 'Member '+escape(member)+' · All dates' : 'Daily totals · '+day+' ET'}</h3>
     <p>${rows.length} ${rows.length === 1 ? 'entry' : 'entries'} · <strong>$${dollars(total)} net</strong></p>
     ${rows.length ? `<p>${paid} paid · ${refunds} refunds · ${free} zero-dollar${missing ? ' · ' + missing + ' without an amount' : ''}</p>` : ''}
+    <p><a href="/production?stats=1">View stats &amp; KPIs for a date range</a></p>
     <div class="filters"><form><label>Activity date (ET)<input id="activity-date" type="date" name="day" required value="${day}"></label>
     <noscript><button>Show day</button></noscript></form>
     <form><label>Member number<input id="member-search" name="member" list="member-suggestions" autocomplete="off" required maxlength="64" value="${escape(member)}"></label>
