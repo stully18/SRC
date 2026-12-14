@@ -137,6 +137,7 @@ export async function production(request, response, url, form, escape, page) {
     const total = rows.reduce((sum, r) => sum + r.sale_amount_cents, 0)
     const time = now.toPlainDateTime().toString({ smallestUnit: 'minute' })
     html(200, `<style>
+      body:has(.log) { max-width:90rem }
       body:has(.log) > header { justify-content:center; text-align:center }
       body:has(.log) .board-actions, body:has(.log) nav { justify-content:center }
       .log { text-align:center }
@@ -150,13 +151,11 @@ export async function production(request, response, url, form, escape, page) {
       .log .save { grid-column:1/-1; justify-self:center; min-width:10rem }
       .log .filters { display:flex; flex-wrap:wrap; justify-content:center; align-items:end; gap:.75rem 1.25rem }
       .log .scroll { overflow:auto }
-      .log th,.log td { text-align:center; padding:.55rem .35rem }
-      .log td { overflow-wrap:anywhere }
+      .log th,.log td { text-align:center; padding:.55rem .5rem; white-space:nowrap }
       .log .delete-sale { margin:0 }
       @media (max-width:620px) {
         .log .sale { grid-template-columns:repeat(2,minmax(0,1fr)) }
         .log .receipt { grid-column:1/-1 }
-        .log table { min-width:41rem }
       }
     </style><main class="report log">
     <section class="entry"><h3>New Sale</h3><form class="sale" method="post" action="/production" autocomplete="off">
@@ -170,12 +169,12 @@ export async function production(request, response, url, form, escape, page) {
     <form><label>Member number<input id="member-search" name="member" list="member-suggestions" autocomplete="off" required maxlength="64" value="${escape(member)}"></label>
     <datalist id="member-suggestions"></datalist><button>Find sales</button>
     <a href="/production?${escape(query.toString())}&amp;csv=1">Export CSV</a></form></div>
-    <div class="scroll"><table><thead><tr><th>Actions</th>${headings.map(h => '<th>'+h+'</th>').join('')}</tr></thead>
-    <tbody>${values.map((row, index) => `<tr>
+    <div class="scroll"><table><thead><tr>${headings.map(h => '<th>'+h+'</th>').join('')}<th>Actions</th></tr></thead>
+    <tbody>${values.map((row, index) => `<tr>${row.map((v, column) => '<td>'+escape(column < 2 ? displayTime.format(column === 0 ? rows[index].transaction_at : rows[index].entered_at) : v)+'</td>').join('')}
     <td><form class="delete-sale" method="post" action="/production?${escape(query.toString())}">
     <input type="hidden" name="id" value="${escape(rows[index].id)}">
     <button name="action" value="delete-sale">Delete</button></form></td>
-    ${row.map((v, column) => '<td>'+escape(column < 2 ? displayTime.format(column === 0 ? rows[index].transaction_at : rows[index].entered_at) : v)+'</td>').join('')}</tr>`).join('')}</tbody></table></div>
+    </tr>`).join('')}</tbody></table></div>
     ${rows.length ? '' : '<p>No sales found.</p>'}</section></main><script>${pageScript}</script>`)
   } catch {
     html(503, '<p role="alert">Production Log unavailable. Check the log before retrying a sale.</p>')
