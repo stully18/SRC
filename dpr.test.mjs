@@ -12,6 +12,7 @@ async function workbook(total = 5) {
   sales.getRow(8).values = [1, '00123', 'Test', 'Member', 'Guest (Sponsor)', 5, 'Visa (0004)', 'nv']
   sales.getRow(9).values = [2, '00456', 'Test', 'Member', 'Faculty/Staff', 0, 'N/A', 'JD']
   sales.getCell('F10').value = 0
+  sales.getCell('F11').value = '$'
   sales.getCell('E32').value = 'Total'
   sales.getCell('F32').value = { formula: 'SUM(F8:F31)', result: total }
   book.addWorksheet('Cash Drawer Reconciliation')
@@ -48,7 +49,7 @@ test('historical rows retain known amounts and leave omitted details blank', asy
   const sales = book.getWorksheet('Sales (1)')
   sales.getCell('G8').value = null
   sales.getCell('H8').value = null
-  sales.getCell('F9').value = null
+  sales.getCell('F9').value = '$'
   const { rows } = await parseDpr('8 July 2026.xlsx', await book.xlsx.writeBuffer())
   assert.deepEqual(rows.map(row => [row.cents, row.method, row.rep, row.brand]),
     [[500, null, null, null], [null, 'N/A', 'JD', null]])

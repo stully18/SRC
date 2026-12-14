@@ -75,13 +75,19 @@ export async function readSalesPdf(bytes, headers, makeRow, amountCents) {
         if (total) {
           // Excel's accounting format can place the currency symbol at the far left.
           const printedTotal = words.slice(1).map(word => word.text).join(' ')
-          if (amountCents(printedTotal) !== subtotal) throw new Error(`PDF page ${pageNumber}: Printed total and row amounts differ.`)
+          const printed = amountCents(printedTotal)
+          if (printed !== subtotal) throw new Error(`PDF page ${pageNumber}: Printed total and row amounts differ (printed ${printed} cents, parsed ${subtotal} cents).`)
           reconciled = true
           break
         }
         started = true
         const sourceRow = `PDF p${pageNumber}!${words[0].text}`
-        const row = makeRow(fields, sourceRow)
+        let row
+        try {
+          row = makeRow(fields, sourceRow)
+        } catch (error) {
+          throw new Error(`${sourceRow}: ${error.message}`)
+        }
         if (row) {
           subtotal += row.cents ?? 0
           result.push(row)

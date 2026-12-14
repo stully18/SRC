@@ -28,6 +28,7 @@ function amountCents(value) {
 }
 
 function salesRow([member, first, last, kind, amount, method, rep], sourceRow) {
+  if (amount === '$') amount = ''
   if (![member, first, last, kind, method, rep].some(Boolean)) {
     if (amount && amountCents(amount)) throw new Error('Amount has no member details.')
     return null
@@ -85,7 +86,8 @@ export async function parseDpr(name, bytes) {
       let [member, first, last, kind, amount, method, rep] = fields.map(cell => clean(value(cell)))
       try {
         if (kind.toLowerCase() === 'total') {
-          if (amountCents(amount) !== total) throw new Error('Sheet total and row amounts differ.')
+          const printed = amountCents(amount)
+          if (printed !== total) throw new Error(`Sheet total and row amounts differ (printed ${printed} cents, parsed ${total} cents).`)
           foundTotal = true
           break
         }
@@ -190,7 +192,7 @@ async function run(commit) {
         const result = await send(file, commit ? 'import' : 'preview', entry.digest)
         if (commit) show(result.date + ' · ' + (result.imported ? result.imported + ' DPR / ' + result.receipts + ' receipt rows added' : 'Already imported or empty'))
         else {
-          show(result.date + ' · ' + result.count + ' DPR / ' + result.receipts + ' receipt rows · $' +
+          show(file.name + ' · ' + result.count + ' DPR / ' + result.receipts + ' receipt rows · $' +
             (result.cents / 100).toFixed(2) + (result.incomplete ? ' · ' + result.incomplete + ' rows with blanks' : '') + (result.existing ? ' · Already imported' : ''))
           for (const warning of result.warnings) {
             show(file.name + ' · ' + warning.row + ' · Will leave blank: ' + warning.fields.join(', '))
@@ -212,10 +214,7 @@ async function run(commit) {
     }
     if (!commit) for (const [date, entries] of byDate) {
       const workbooks = entries.filter(entry => /[.]xlsx$/i.test(entry.file.name))
-      if (failedWorkbooks.has(date)) {
-        show(date + ' · Excel needs review. PDF will not be imported for this date.')
-        continue
-      }
+      if (failedWorkbooks.has(date)) continue
       const preferred = workbooks.length ? workbooks : entries
       if (preferred.length > 1) {
         failed++
@@ -232,12 +231,17 @@ async function run(commit) {
         if (report.count !== pdf.count) differences.push('row count')
         if (report.receipts !== pdf.receipts) differences.push('card receipt count')
         if (report.cents !== pdf.cents) differences.push('total amount')
-        failed++
         show(date + ' · PDF differs from Excel (' + (differences.join(', ') || 'row details') +
           '). Only Excel will be used.')
       }
-      if (!report.existing && report.count) approved.push(report)
+      if (report.existing) show(date + ' · Already imported.')
+      else if (!report.count) show(date + ' · Reconciled with no DPR rows.')
+      else {
+        approved.push(report)
+        show(date + ' · Ready to import from ' + report.file.name)
+      }
     }
+    if (!commit) for (const date of failedWorkbooks) show(date + ' · Held for review because Excel failed validation.')
     if (commit) approved = []
     status.textContent = commit ? 'Import finished. ' + failed + ' files failed.'
       : approved.length + ' reports ready to import. ' + failed + ' issues.'
