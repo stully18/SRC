@@ -258,45 +258,74 @@ export async function production(request, response, url, form, escape, page) {
       const [net, paid, refunds, free, entries] = ['net', 'paid', 'refunds', 'free', 'entries'].map(sum)
       const maxNet = Math.max(1, ...weeks.map(w => w.net))
       const maxEntries = Math.max(1, ...types.map(t => t.entries))
-      const bar = (value, max) => '<span class="bar"><i style="width:' + Math.max(0, Math.round(value / max * 100)) + '%"></i></span>'
-      const kpi = (label, value) => '<div class="kpi"><strong>' + value + '</strong><span>' + label + '</span></div>'
+      const bar = (value, max) => '<span class="bar" aria-hidden="true"><i style="width:' + Math.max(0, Math.round(value / max * 100)) + '%"></i></span>'
+      const kpi = (label, value) => '<div class="kpi"><dt>' + label + '</dt><dd>' + value + '</dd></div>'
       return html(200, `<style>
         body:has(.log) { max-width:90rem }
         body:has(.log) > header { justify-content:center; text-align:center }
         body:has(.log) .board-actions, body:has(.log) nav { justify-content:center }
         .log { text-align:center }
-        .log section { margin:0 auto 1rem; padding:clamp(.85rem, 3vw, 1.5rem) }
-        .log label { display:grid; gap:.35rem; font-size:.9rem; font-weight:600 }
-        .log input,.log button { padding:.6rem; min-height:2.7rem; text-align:center }
-        .log .filters { display:flex; flex-wrap:wrap; justify-content:center; align-items:end; gap:.75rem 1.25rem }
-        .log .presets { display:flex; flex-wrap:wrap; justify-content:center; gap:.5rem; margin:.75rem 0 }
-        .log .presets a { padding:.35rem .8rem; border:1px solid currentColor; border-radius:999px; text-decoration:none }
-        .log .presets a[aria-current] { font-weight:700; text-decoration:underline }
-        .log .kpis { display:grid; grid-template-columns:repeat(auto-fit,minmax(9rem,1fr)); gap:.75rem; margin-top:1rem }
-        .log .kpi { display:grid; gap:.2rem; padding:.8rem; border:1px solid #0002; border-radius:.5rem }
-        .log .kpi strong { font-size:1.5rem; font-variant-numeric:tabular-nums }
-        .log .scroll { overflow:auto }
-        .log table { width:auto; margin-inline:auto }
-        .log table :is(th,td),.log table :is(th,td):last-child { text-align:center; vertical-align:middle; padding:.3rem .6rem; white-space:nowrap; font-variant-numeric:tabular-nums }
-        .log .bar { display:inline-block; width:8rem; height:.7rem; background:#0001; border-radius:999px; overflow:hidden; vertical-align:middle }
-        .log .bar i { display:block; height:100%; background:currentColor; opacity:.65 }
+        .log section { margin:0 auto 1rem; padding:clamp(1rem, 3vw, 1.75rem) }
+        .log h3 { margin:0 0 .25rem; font-size:1.15rem }
+        .log section > p { max-width:42rem; margin:.5rem auto 0; font-size:.95rem }
+        .log .sr-only { position:absolute; width:1px; height:1px; overflow:hidden; clip:rect(0 0 0 0); white-space:nowrap }
+        .log .range { display:flex; flex-wrap:wrap; justify-content:center; align-items:end; gap:1rem; margin:1.25rem 0 1rem }
+        .log .range label { display:grid; gap:.4rem; font-size:.95rem; font-weight:650 }
+        .log .range input[type=date] { width:11rem; padding:0 .75rem }
+        .log .control { box-sizing:border-box; display:inline-flex; align-items:center; justify-content:center; min-height:2.75rem;
+          padding:0 1.25rem; font-size:.95rem; font-weight:650; line-height:1.2; text-align:center; text-decoration:none; border-radius:.45rem }
+        .log input.control { padding:0 .75rem; font-weight:500 }
+        .log .secondary { color:var(--accent-dark); background:var(--surface); border:2px solid var(--accent) }
+        .log a.secondary:hover { background:var(--accent-wash); color:var(--accent-dark) }
+        .log .presets { display:grid; grid-template-columns:repeat(6, minmax(0, 1fr)); gap:.6rem; max-width:56rem; margin:0 auto 1rem }
+        .log .presets .control { width:100% }
+        .log .presets [aria-current] { color:var(--surface); background:var(--accent-dark); border-color:var(--accent-dark) }
+        .log .presets [aria-current]::before { content:"\\2713\\00a0" }
+        .log .back { margin-top:.25rem }
+        .log .kpis { display:grid; grid-template-columns:repeat(auto-fit, minmax(10rem, 1fr)); gap:.75rem; margin:1.5rem 0 0; padding:0 }
+        .log .kpi { display:flex; flex-direction:column-reverse; align-items:center; justify-content:center; gap:.3rem; min-height:5.5rem; margin:0; padding:.9rem .75rem;
+          background:var(--canvas); border:1px solid var(--line); border-radius:.6rem }
+        .log .kpi dd { margin:0; font-size:1.65rem; font-weight:750; line-height:1.1; font-variant-numeric:tabular-nums }
+        .log .kpi dt { color:var(--muted); font-size:.9rem; font-weight:600 }
+        .log .scroll { overflow:auto; margin-top:1rem }
+        .log table { width:auto; min-width:min(100%, 34rem); margin:0 auto }
+        .log table :is(th,td),.log table :is(th,td):last-child { text-align:center; vertical-align:middle; padding:.65rem .9rem; white-space:nowrap; font-variant-numeric:tabular-nums }
+        .log thead th { font-size:.9rem; color:var(--muted); border-bottom:2px solid var(--line) }
+        .log tbody tr:nth-child(even) { background:var(--canvas) }
+        .log .chart { width:10rem }
+        .log .bar { display:block; width:100%; height:.75rem; background:var(--line-soft); border-radius:999px; overflow:hidden }
+        .log .bar i { display:block; height:100%; background:var(--accent) }
+        @media (max-width:760px) { .log .presets { grid-template-columns:repeat(3, minmax(0, 1fr)) } }
+        @media (max-width:640px) {
+          .log .chart { display:none }
+          .log table :is(th,td),.log table :is(th,td):last-child { padding:.5rem .2rem; font-size:.8rem }
+          .log .types tbody th { white-space:normal }
+          .log thead th { white-space:normal; line-height:1.2 }
+          .log table { min-width:0; width:100% }
+          .log .scroll { margin-inline:-.25rem }
+        }
+        @media (max-width:460px) {
+          .log .presets { grid-template-columns:repeat(2, minmax(0, 1fr)) }
+          .log .range label, .log .range input[type=date], .log .range button { width:100% }
+          .log .range { flex-direction:column; align-items:stretch }
+        }
       </style><main class="report log">
       <section><h3>Stats · ${from} to ${to} ET</h3>
-      <div class="filters"><form><label>From<input type="date" name="from" required value="${from}"></label>
-        <label>To<input type="date" name="to" required value="${to}"></label>
-        <input type="hidden" name="stats" value="1"><button>Show stats</button></form>
-        <a href="/production">Back to Production Log</a></div>
-      <div class="presets">${range.presets.map(r => '<a href="/production?stats=1&amp;from=' + r.from + '&amp;to=' + r.to + '"'
-        + (r.from === from && r.to === to ? ' aria-current="true"' : '') + '>' + r.label + '</a>').join('')}</div>
-      <div class="kpis">${kpi('Net revenue', money(net))}${kpi('Entries', entries)}${kpi('Paid sales', paid)}
-        ${kpi('Average paid sale', paid ? money(sum('gross') / paid) : '—')}
-        ${kpi('Refunds', refunds)}${kpi('Free / $0 entries', free)}</div></section>
+      <form class="range" aria-label="Choose a date range"><label>From<input class="control" type="date" name="from" required value="${from}"></label>
+        <label>To<input class="control" type="date" name="to" required value="${to}"></label>
+        <input type="hidden" name="stats" value="1"><button class="control">Show stats</button></form>
+      <nav class="presets" aria-label="Quick date ranges">${range.presets.map(r => '<a class="control secondary" href="/production?stats=1&amp;from=' + r.from + '&amp;to=' + r.to + '"'
+        + (r.from === from && r.to === to ? ' aria-current="true"' : '') + '>' + r.label + '</a>').join('')}</nav>
+      <a class="control secondary back" href="/production">Back to Production Log</a>
+      <dl class="kpis">${kpi('Net revenue', money(net))}${kpi('Entries', entries)}${kpi('Paid sales', paid)}
+        ${kpi('Average paid sale', paid ? money(sum('gross') / paid) : '\u2014')}
+        ${kpi('Refunds', refunds)}${kpi('Free / $0 entries', free)}</dl></section>
       <section><h3>Revenue by week</h3><p>Weeks start Monday. Weeks at the edge of the range include only the selected days.</p>
-      <div class="scroll"><table><thead><tr><th>Week of</th><th>Net revenue</th><th></th><th>Entries</th><th>Paid</th><th>Refunds</th><th>Free</th></tr></thead>
-      <tbody>${weeks.map(w => '<tr><td>' + w.week + '</td><td>' + money(w.net) + '</td><td>' + bar(w.net, maxNet) + '</td><td>' + w.entries
+      <div class="scroll"><table><caption class="sr-only">Revenue and entry counts by week</caption><thead><tr><th scope="col">Week of</th><th scope="col">Net revenue</th><th scope="col" class="chart"><span class="sr-only">Chart</span></th><th scope="col">Entries</th><th scope="col">Paid</th><th scope="col">Refunds</th><th scope="col">Free</th></tr></thead>
+      <tbody>${weeks.map(w => '<tr><th scope="row">' + w.week + '</th><td>' + money(w.net) + '</td><td class="chart">' + bar(w.net, maxNet) + '</td><td>' + w.entries
         + '</td><td>' + w.paid + '</td><td>' + w.refunds + '</td><td>' + w.free + '</td></tr>').join('')}</tbody></table></div></section>
-      <section><h3>Membership types</h3>${types.length ? `<div class="scroll"><table><thead><tr><th>Membership type</th><th>Entries</th><th></th><th>Share</th><th>Paid</th><th>Net revenue</th></tr></thead>
-      <tbody>${types.map(t => '<tr><td>' + escape(t.name) + '</td><td>' + t.entries + '</td><td>' + bar(t.entries, maxEntries) + '</td><td>'
+      <section><h3>Membership types</h3>${types.length ? `<div class="scroll"><table class="types"><caption class="sr-only">Entries and revenue by membership type</caption><thead><tr><th scope="col">Membership type</th><th scope="col">Entries</th><th scope="col" class="chart"><span class="sr-only">Chart</span></th><th scope="col">Share</th><th scope="col">Paid</th><th scope="col">Net revenue</th></tr></thead>
+      <tbody>${types.map(t => '<tr><th scope="row">' + escape(t.name) + '</th><td>' + t.entries + '</td><td class="chart">' + bar(t.entries, maxEntries) + '</td><td>'
         + (entries ? Math.round(t.entries / entries * 100) : 0) + '%</td><td>' + t.paid + '</td><td>' + money(t.net) + '</td></tr>').join('')}</tbody></table></div>`
         : '<p>No entries in this range.</p>'}</section></main>`)
     }
