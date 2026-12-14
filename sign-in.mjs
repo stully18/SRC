@@ -16,17 +16,18 @@ function hasSession(request, password) {
     && timingSafeEqual(Buffer.from(signature, 'hex'), Buffer.from(sign(expires, password), 'hex'))
 }
 
-async function readForm(request) {
+async function readForm(request, limit) {
   const type = request.headers['content-type']?.split(';')[0]
   if (type !== 'application/x-www-form-urlencoded') return new URLSearchParams()
   if (request.body && typeof request.body === 'object' && !Buffer.isBuffer(request.body)) {
-    return new URLSearchParams(Object.entries(request.body).filter(([, value]) => typeof value === 'string'))
+    const form = new URLSearchParams(Object.entries(request.body).filter(([, value]) => typeof value === 'string'))
+    return form.toString().length <= limit ? form : new URLSearchParams()
   }
   const chunks = []
   let length = 0
   for await (const chunk of request.body === undefined ? request : [Buffer.from(request.body)]) {
     length += chunk.length
-    if (length > 4096) return new URLSearchParams()
+    if (length > limit) return new URLSearchParams()
     chunks.push(chunk)
   }
   return new URLSearchParams(Buffer.concat(chunks).toString('utf8'))
@@ -63,7 +64,7 @@ ${invalid ? '<p role="alert">Incorrect username or password.</p>' : ''}
 </form></main></body></html>`)
 }
 
-export async function allowDashboard(request, response, location) {
+export async function allowDashboard(request, response, location, { workbookUpload = false } = {}) {
   const password = process.env.DASHBOARD_PASSWORD
   const secure = Boolean(process.env.VERCEL)
   response.setHeader('Cache-Control', 'private, no-store')
@@ -78,7 +79,7 @@ export async function allowDashboard(request, response, location) {
       response.writeHead(403).end()
       return false
     }
-    const form = await readForm(request)
+    const form = await readForm(request, workbookUpload && hasSession(request, password) ? 2_800_000 : 4096)
     const attributes = '; Path=/; HttpOnly; SameSite=Lax' + (secure ? '; Secure' : '')
     if (form.get('action') === 'sign-out') {
       response.writeHead(303, { Location: '/', 'Set-Cookie': cookieName + '=; Max-Age=0' + attributes }).end()

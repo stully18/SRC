@@ -4,6 +4,7 @@ import { pathToFileURL } from 'node:url'
 import { fetchEmployeeRows, fetchRows, normalize, offsetDay, sampleRows, scheduleClock } from './shifts.mjs'
 import { payPeriod, scheduledHours } from './pay-period.mjs'
 import { theme } from './theme.mjs'
+import { dpr } from './dpr.mjs'
 import { production } from './production.mjs'
 
 const escape = value => String(value).replace(/[&<>"']/g, char => ({
@@ -300,7 +301,7 @@ ${groups}${other.length ? rosterGroup('Other employees', other, all) : ''}`
 function page(mode, clock, result, error, reportContent, path, signedIn) {
   const links = [
     ['/', 'Shift board'], ['/history', 'Schedule history'],
-    ['/pay-periods', 'Pay periods'], ['/employees', 'Employees'], ['/production', 'Production Log']
+    ['/pay-periods', 'Pay periods'], ['/employees', 'Employees'], ['/production', 'Production Log'], ['/dpr', 'DPR']
   ].map(([href, label]) => `<a href="${href}"${path === href ? ' aria-current="page"' : ''}>${label}</a>`).join('')
   return `<!doctype html>
 <html lang="en">
@@ -391,7 +392,7 @@ function page(mode, clock, result, error, reportContent, path, signedIn) {
 </style>
 </head>
 <body>
-<header><div><span class="brand">SRC</span><h1>${path === '/' ? 'Shift board' : path === '/production' ? 'Production Log' : 'Staff dashboard'}</h1>
+<header><div><span class="brand">SRC</span><h1>${path === '/' ? 'Shift board' : path === '/production' ? 'Production Log' : path === '/dpr' ? 'DPR' : 'Staff dashboard'}</h1>
 <p>${path === '/production' ? '' : mode + ' · '}${clock.today} · ${timeLabel(clock.now, clock.today)} ET</p></div>
 <div class="board-actions"><nav aria-label="Dashboard">${links}</nav>
 ${path === '/' ? '<a href="/">Refresh</a>' : ''}
@@ -407,6 +408,10 @@ export async function handleRequest(request, response, route, form) {
   const live = Boolean(process.env.W2W_ASSIGNED_SHIFT_URL || process.env.W2W_API_KEY)
   url.pathname = route ?? url.pathname
   const signedIn = true
+  if (route === '/dpr') {
+    return dpr(request, response, form, content =>
+      page('Daily Production Report', scheduleClock(), null, null, content, route, true))
+  }
   if (route === '/production') {
     return production(request, response, url, form, escape, content =>
       page('Production Log', scheduleClock(), null, null, content, route, true))

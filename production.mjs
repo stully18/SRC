@@ -48,7 +48,7 @@ const fields = [
   ['batch', 'Batch number'], ['sequence', 'Sequence number'], ['invoice', 'Invoice number'],
   ['amount', 'Sale amount ($)', 'inputmode="decimal" placeholder="0.00"']
 ]
-const headings = ['Receipt (ET)', 'Saved (ET)', 'Member', 'Rep initials', 'Card', 'Last four', 'Batch', 'Sequence', 'Invoice', 'Amount ($)']
+const headings = ['Receipt / report date (ET)', 'Saved (ET)', 'Member', 'Rep initials', 'Card', 'Last four', 'Batch', 'Sequence', 'Invoice', 'Amount ($)']
 const dollars = cents => (cents / 100).toFixed(2)
 const displayTime = new Intl.DateTimeFormat('en-US', {
   timeZone: zone, month: 'short', day: 'numeric', year: 'numeric',
@@ -124,10 +124,11 @@ export async function production(request, response, url, form, escape, page) {
     }
     const filter = member ? sql`member_number = ${member}`
       : sql`transaction_at >= (${day}::date::timestamp AT TIME ZONE 'America/New_York')
-        AND transaction_at < ((${day}::date + 1)::timestamp AT TIME ZONE 'America/New_York')`
-    const rows = await sql`SELECT * FROM public.production_transactions WHERE ${filter} ORDER BY transaction_at DESC, id DESC`
-    const values = rows.map(r => [eastern(r.transaction_at), eastern(r.entered_at), r.member_number,
-      r.rep_initials, r.card_brand, r.card_last_four, r.batch_number, r.sequence_number, r.invoice_number, dollars(r.sale_amount_cents)])
+        AND transaction_at < ((${day}::date + 1)::timestamp AT TIME ZONE 'America/New_York')
+         OR report_date = ${day}::date`
+    const rows = await sql`SELECT * FROM public.production_transactions WHERE ${filter} ORDER BY transaction_at DESC NULLS LAST, report_date DESC, id DESC`
+    const values = rows.map(r => [r.transaction_at ? eastern(r.transaction_at) : r.report_date?.toISOString().slice(0, 10) ?? '', eastern(r.entered_at), r.member_number,
+      r.rep_initials, r.card_brand, r.card_last_four ?? '', r.batch_number ?? '', r.sequence_number ?? '', r.invoice_number ?? '', dollars(r.sale_amount_cents)])
     if (url.searchParams.has('csv')) {
       const csv = [headings, ...values].map(row => row.map(v =>
         '"' + v.replace(/^[\s]*[=+@-]/, "'$&").replaceAll('"', '""') + '"').join(',')).join('\r\n')
@@ -170,7 +171,7 @@ export async function production(request, response, url, form, escape, page) {
     <datalist id="member-suggestions"></datalist><button>Find sales</button>
     <a href="/production?${escape(query.toString())}&amp;csv=1">Export CSV</a></form></div>
     <div class="scroll"><table><thead><tr>${headings.map(h => '<th>'+h+'</th>').join('')}<th>Actions</th></tr></thead>
-    <tbody>${values.map((row, index) => `<tr>${row.map((v, column) => '<td>'+escape(column < 2 ? displayTime.format(column === 0 ? rows[index].transaction_at : rows[index].entered_at) : v)+'</td>').join('')}
+    <tbody>${values.map((row, index) => `<tr>${row.map((v, column) => '<td>'+escape(column === 1 ? displayTime.format(rows[index].entered_at) : column === 0 && rows[index].transaction_at ? displayTime.format(rows[index].transaction_at) : v)+'</td>').join('')}
     <td><form class="delete-sale" method="post" action="/production?${escape(query.toString())}">
     <input type="hidden" name="id" value="${escape(rows[index].id)}">
     <button name="action" value="delete-sale">Delete</button></form></td>

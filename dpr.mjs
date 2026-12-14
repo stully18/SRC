@@ -1,0 +1,223 @@
+import { createHash } from 'node:crypto'
+import ExcelJS from 'exceljs'
+import { neon } from '@neondatabase/serverless'
+
+const headers = ['member id number', 'first name', 'last name', 'type of membership', 'amount', 'method of payment', 'uam rep']
+const months = 'january february march april may june july august september october november december'.split(' ')
+const brands = { visa: 'Visa', mastercard: 'Mastercard', discover: 'Discover', amex: 'American Express', 'american express': 'American Express' }
+const clean = value => String(value ?? '').trim().replace(/\s+/g, ' ')
+
+function reportDate(name) {
+  const match = /^(\d{1,2}) ([a-z]+) (\d{2}|\d{4})\.xlsx$/i.exec(name)
+  if (!match || !months.includes(match[2].toLowerCase())) throw new Error('Expected a filename such as 8 October 2026.xlsx.')
+  const [, day, month, year] = match
+  const date = `${year.length === 2 ? '20' + year : year}-${String(months.indexOf(month.toLowerCase()) + 1).padStart(2, '0')}-${day.padStart(2, '0')}`
+  if (!Number.isFinite(Date.parse(date)) || new Date(date).toISOString().slice(0, 10) !== date) throw new Error('Invalid filename date.')
+  return date
+}
+
+function amountCents(value) {
+  const amount = clean(value).replace(/[$,\s]/g, '')
+  if (/^[-–—]$/.test(amount)) return 0
+  if (!/^-?\d{1,8}(?:\.\d{1,2}0*)?$/.test(amount)) throw new Error('Amount is missing or invalid.')
+  const [whole, fraction = ''] = amount.replace(/^-/, '').split('.')
+  const cents = (Number(whole) * 100 + Number(fraction.slice(0, 2).padEnd(2, '0'))) * (amount.startsWith('-') ? -1 : 1)
+  if (cents < -2147483648 || cents > 2147483647) throw new Error('Amount exceeds the supported range.')
+  return cents
+}
+
+export async function parseDpr(name, bytes) {
+  const date = reportDate(name)
+  const book = new ExcelJS.Workbook()
+  try { await book.xlsx.load(bytes) } catch { throw new Error('Could not open this Excel workbook.') }
+  const tabs = book.worksheets.filter(tab => /^Sales(?:\s*\(\d+\))?$/i.test(tab.name))
+  if (!tabs.length) throw new Error('Sales tab missing.')
+  const rows = []
+  for (const tab of tabs) {
+    const cells = row => headers.map((_, index) => tab.getCell(row, index + 2))
+    const value = cell => cell.type === ExcelJS.ValueType.Formula ? cell.result : cell.value
+    let header = 1
+    while (header <= Math.min(tab.rowCount, 100) &&
+      !cells(header).every((cell, index) => clean(cell.text).toLowerCase() === headers[index])) header++
+    if (header > Math.min(tab.rowCount, 100)) throw new Error(`${tab.name}: Sales headers missing.`)
+    let total = 0
+    let foundTotal = false
+    for (let line = header + 2; line <= Math.min(tab.rowCount, 10000); line++) {
+      const fields = cells(line)
+      let [member, first, last, kind, amount, method, rep] = fields.map(cell => clean(value(cell)))
+      try {
+        if (kind.toLowerCase() === 'total') {
+          if (amountCents(amount) !== total) throw new Error('Sheet total and row amounts differ.')
+          foundTotal = true
+          break
+        }
+        if (![member, first, last, kind, method, rep].some(Boolean)) {
+          if (amount && amountCents(amount)) throw new Error('Amount has no member details.')
+          continue
+        }
+        const rawId = value(fields[0])
+        if (Number.isSafeInteger(rawId) && /^0+$/.test(fields[0].numFmt ?? '')) member = String(rawId).padStart(fields[0].numFmt.length, '0')
+        else if (typeof rawId !== 'string') throw new Error('Member ID must be text or use a zero-padding format.')
+        if (![member, first, last, kind, method].every(Boolean) || !/^[A-Za-z]{1,8}$/.test(rep)) throw new Error('Required sales details are missing or invalid.')
+        const payment = /^(Visa|Mastercard|Discover|AMEX|American Express)(?:\s*\((\d{4})\))?$/i.exec(method)
+        if ((method.match(/[0-9]/g) ?? []).length > 4) throw new Error('Payment field contains more than four digits.')
+        const cents = !amount && method.toUpperCase() === 'N/A' ? 0 : amountCents(amount)
+        total += cents
+        rows.push({ member, first, last, kind, method, rep: rep.toUpperCase(), cents,
+          brand: cents > 0 && payment ? brands[payment[1].toLowerCase()] : null,
+          last_four: payment?.[2] ?? null, source_row: `${tab.name}!${line}` })
+      } catch (error) {
+        throw new Error(`${tab.name}, row ${line}: ${error.message}`)
+      }
+    }
+    if (!foundTotal) throw new Error(`${tab.name}: Total row missing.`)
+  }
+  return { date, rows }
+}
+
+export function importReport(sql, name, date, rows) {
+  return sql.transaction([
+    sql`SELECT pg_advisory_xact_lock(17852641, ${date}::date - DATE '2000-01-01')`,
+    sql`WITH incoming AS (
+      SELECT * FROM jsonb_to_recordset(${JSON.stringify(rows)}::jsonb)
+        AS r(member text, first text, last text, kind text, method text, rep text, cents int,
+             brand text, last_four text, source_row text)
+      WHERE NOT EXISTS (
+        SELECT 1 FROM public.dpr_entries WHERE report_date = ${date}::date
+      )
+    ), receipts AS (
+      INSERT INTO public.production_transactions
+        (member_number, rep_initials, card_brand, card_last_four, sale_amount_cents, transaction_at, report_date, dpr_source_row)
+      SELECT member, rep, brand, last_four, cents, NULL, ${date}::date, source_row
+      FROM incoming WHERE brand IS NOT NULL
+      RETURNING id, dpr_source_row
+    ), dpr AS (
+      INSERT INTO public.dpr_entries (report_date, member_number, first_name, last_name, membership_type,
+        rep_initials, payment_method, amount_cents, receipt_id, source_document, source_row)
+      SELECT ${date}::date, member, first, last, kind, rep, method, cents, receipts.id, ${name}, source_row
+      FROM incoming LEFT JOIN receipts ON receipts.dpr_source_row = incoming.source_row
+      RETURNING id
+    )
+    SELECT (SELECT count(*)::int FROM dpr) AS imported,
+           (SELECT count(*)::int FROM receipts) AS receipts`
+  ])
+}
+
+const script = `
+const chooser = document.querySelector('#dpr-folder')
+const preview = document.querySelector('#dpr-preview')
+const save = document.querySelector('#dpr-save')
+const status = document.querySelector('#dpr-progress')
+const list = document.querySelector('#dpr-results')
+let approved = []
+function show(message) {
+  const item = document.createElement('li')
+  item.textContent = message
+  list.append(item)
+}
+async function send(file, mode, digest = '') {
+  const bytes = new Uint8Array(await file.arrayBuffer())
+  let binary = ''
+  for (let i = 0; i < bytes.length; i += 16384) binary += String.fromCharCode(...bytes.subarray(i, i + 16384))
+  const workbook = btoa(binary).replaceAll('+', '-').replaceAll('/', '_').replaceAll('=', '')
+  const response = await fetch('/dpr', { method: 'POST', body: new URLSearchParams({
+    mode, name: file.name, workbook, digest
+  }) })
+  if (!response.headers.get('content-type')?.includes('application/json')) throw new Error('Request failed. Check that you are still signed in.')
+  const data = await response.json()
+  if (!response.ok) throw new Error(data.error)
+  return data
+}
+async function run(commit) {
+  preview.disabled = save.disabled = chooser.disabled = true
+  list.replaceChildren()
+  let failed = 0
+  try {
+    const files = commit ? approved : Array.from(chooser.files)
+      .filter(file => /[.]xlsx$/i.test(file.name) && !file.name.startsWith('~$')).map(file => ({ file }))
+    if (!commit) {
+      approved = []
+      const skipped = chooser.files.length - files.length
+      if (skipped) show(skipped + ' non-Excel or temporary files skipped.')
+    }
+    const byDate = new Map()
+    for (const [index, entry] of files.entries()) {
+      const file = entry.file
+      status.textContent = (commit ? 'Importing ' : 'Checking ') + (index + 1) + ' of ' + files.length
+      try {
+        if (file.size > 2 * 1024 * 1024) throw new Error('Workbook exceeds 2 MB.')
+        const result = await send(file, commit ? 'import' : 'preview', entry.digest)
+        if (commit) show(result.date + ' · ' + (result.imported ? result.imported + ' DPR / ' + result.receipts + ' receipt rows added' : 'Already imported or empty'))
+        else {
+          show(result.date + ' · ' + result.count + ' DPR / ' + result.receipts + ' receipt rows · $' +
+            (result.cents / 100).toFixed(2) + (result.existing ? ' · Already imported' : ''))
+          const reports = byDate.get(result.date) ?? []
+          reports.push({ file, ...result })
+          byDate.set(result.date, reports)
+        }
+      } catch (error) {
+        failed++
+        show(file.name + ' · ' + error.message)
+      }
+    }
+    if (!commit) for (const [date, entries] of byDate) {
+      if (entries.length > 1) {
+        failed++
+        show(date + ' · Multiple workbooks for this date. None selected for import.')
+      } else if (!entries[0].existing && entries[0].count) approved.push(entries[0])
+    }
+    if (commit) approved = []
+    status.textContent = commit ? 'Import finished. ' + failed + ' files failed.'
+      : approved.length + ' reports ready to import. ' + failed + ' issues.'
+  } finally {
+    chooser.disabled = preview.disabled = false
+    save.disabled = approved.length === 0
+  }
+}
+chooser.addEventListener('change', () => { approved = []; save.disabled = true; list.replaceChildren(); status.textContent = '' })
+preview.addEventListener('click', () => run(false))
+save.addEventListener('click', () => {
+  if (window.confirm('Import ' + approved.length + ' reports into Neon?')) run(true)
+})
+`
+
+export async function dpr(request, response, form, page) {
+  if (request.method === 'GET') {
+    const hash = createHash('sha256').update(script).digest('base64')
+    return response.writeHead(200, {
+      'Content-Type': 'text/html; charset=utf-8',
+      'Content-Security-Policy': `default-src 'none'; style-src 'unsafe-inline'; connect-src 'self'; script-src 'sha256-${hash}'; form-action 'self'; frame-ancestors 'none'`
+    }).end(page(`<section class="report"><h2>Import DPR reports</h2>
+      <p>Choose a month or year folder. The report date comes from the Excel filename.</p>
+      <p><label>Report folder <input id="dpr-folder" type="file" webkitdirectory multiple></label></p>
+      <p><button id="dpr-preview">Preview</button> <button id="dpr-save" disabled>Import reports</button></p>
+      <p id="dpr-progress" role="status"></p><ul id="dpr-results"></ul>
+      </section><script>${script}</script>`))
+  }
+  const send = (status, data) => response.writeHead(status, { 'Content-Type': 'application/json; charset=utf-8' }).end(JSON.stringify(data))
+  if (request.method !== 'POST') return send(405, { error: 'Method not allowed.' })
+  const mode = form?.get('mode')
+  const name = form?.get('name') ?? ''
+  const payload = form?.get('workbook') ?? ''
+  if (!['preview', 'import'].includes(mode) || name.length > 128 || !/^[\w-]+$/.test(payload) || payload.length > 2796203) {
+    return send(400, { error: 'Invalid upload or workbook exceeds 2 MB.' })
+  }
+  const bytes = Buffer.from(payload, 'base64url')
+  const digest = createHash('sha256').update(name).update(bytes).digest('hex')
+  if (mode === 'import' && form.get('digest') !== digest) return send(409, { error: 'Workbook changed. Preview it again.' })
+  let parsed
+  try { parsed = await parseDpr(name, bytes) } catch (error) { return send(422, { error: error.message }) }
+  const { date, rows } = parsed
+  try {
+    const sql = neon(process.env.DATABASE_URL)
+    if (mode === 'import') {
+      const [, [result]] = await importReport(sql, name, date, rows)
+      return send(200, { date, ...result })
+    }
+    const [result] = await sql`SELECT EXISTS(SELECT 1 FROM public.dpr_entries WHERE report_date = ${date}::date) AS existing`
+    return send(200, { date, digest, count: rows.length, existing: result.existing,
+      receipts: rows.filter(row => row.brand).length, cents: rows.reduce((sum, row) => sum + row.cents, 0) })
+  } catch {
+    return send(503, { error: 'The DPR database is unavailable.' })
+  }
+}

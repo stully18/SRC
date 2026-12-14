@@ -57,3 +57,11 @@ Migration 001 is applied on jolly-tooth-40477721, branch br-muddy-lake-avm39adn.
 For a Vercel preview, configure the shared password and isolated database for Preview. Sign in as src, save a fake receipt, check daily totals and member search, and select Delete. Cancel the first confirmation and verify the receipt remains. Accept the second confirmation and verify it disappears. Confirm signed-out visits and direct API requests cannot read or change the log.
 
 Receipt times default to Eastern time when the page opens. Saved time comes from Postgres. Member lookup spans all dates. Import CSV identifier columns as text in spreadsheets to retain leading zeros.
+
+## Backfill DPR reports
+
+Sign into SRC and open **DPR**. Choose the year or month folder and click **Preview**. Review the count, total, and issues for each workbook. **Import reports** writes the eligible reports one workbook at a time. Keep the page open until it finishes. If interrupted, preview the same folder again. Dates already imported will be skipped.
+
+The filename provides the report date. The Sales tab provides DPR rows, including zero-dollar entries. Recognized positive card payments also create linked receipt rows. Only the last four card digits are accepted in payment cells. Missing receipt times, batch, sequence, invoice, and card digits are left blank. The Production Log includes historical card entries under their report date. PDF and print copies are skipped.
+
+Apply migrations 002 and 003 before enabling this revision against a fresh database. Each Excel workbook can be up to 2 MB. Multiple workbooks for one report date require selecting the correct copy before importing.

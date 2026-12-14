@@ -1,0 +1,30 @@
+import assert from 'node:assert/strict'
+import test from 'node:test'
+import ExcelJS from 'exceljs'
+import { parseDpr } from './dpr.mjs'
+
+async function workbook(total = 5) {
+  const book = new ExcelJS.Workbook()
+  const sales = book.addWorksheet('Sales (1)')
+  sales.getCell('E1').value = { formula: 'TODAY()', result: 46370 }
+  sales.getRow(6).values = [null, 'Member ID Number', 'First Name', 'Last Name', 'Type of Membership', 'Amount', 'Method of Payment', 'UAM Rep']
+  sales.getRow(8).values = [1, '00123', 'Test', 'Member', 'Guest (Sponsor)', 5, 'Visa (0004)', 'nv']
+  sales.getRow(9).values = [2, '00456', 'Test', 'Member', 'Faculty/Staff', 0, 'N/A', 'JD']
+  sales.getCell('F10').value = 0
+  sales.getCell('E32').value = 'Total'
+  sales.getCell('F32').value = { formula: 'SUM(F8:F31)', result: total }
+  book.addWorksheet('Cash Drawer Reconciliation')
+  return book.xlsx.writeBuffer()
+}
+
+test('DPR uses filename date and preserves zero-padded IDs and card digits', async () => {
+  const report = await parseDpr('8 October 26.xlsx', await workbook())
+  assert.equal(report.date, '2026-10-08')
+  assert.deepEqual(report.rows.map(row => [row.member, row.cents, row.brand, row.last_four]),
+    [['00123', 500, 'Visa', '0004'], ['00456', 0, null, null]])
+})
+
+test('DPR rejects skipped totals and impossible dates', async () => {
+  await assert.rejects(parseDpr('8 October 2026.xlsx', await workbook(6)), /Sheet total and row amounts differ/)
+  await assert.rejects(parseDpr('31 September 2026.xlsx', await workbook()), /Invalid filename date/)
+})
