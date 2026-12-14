@@ -28,7 +28,12 @@ function headerCenters(words, headers) {
 }
 
 export async function readSalesPdf(bytes, headers, makeRow, amountCents) {
-  const { getDocument } = await import('pdfjs-dist/legacy/build/pdf.mjs')
+  const [{ getDocument }, worker] = await Promise.all([
+    import('pdfjs-dist/legacy/build/pdf.mjs'),
+    import('pdfjs-dist/legacy/build/pdf.worker.mjs')
+  ])
+  // Register the traced worker explicitly for the Node serverless runtime.
+  globalThis.pdfjsWorker = worker
   const task = getDocument({
     data: new Uint8Array(bytes), useSystemFonts: false, disableFontFace: true,
     isEvalSupported: false, useWasm: false
