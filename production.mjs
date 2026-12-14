@@ -92,6 +92,23 @@ const eastern = instant => Temporal.Instant.from(instant.toISOString()).toZonedD
 
 const money = cents => new Intl.NumberFormat('en-US', { style: 'currency', currency: 'USD' }).format(cents / 100)
 
+export function groupMemberships(rows) {
+  const groups = new Map()
+  for (const { membership, entries, paid, net } of rows) {
+    const key = /guest/i.test(membership) ? 'guest' : membership.toLowerCase().replace(/[^a-z0-9]+/g, '')
+    const group = groups.get(key) ?? { entries: 0, paid: 0, net: 0, spellings: new Map() }
+    group.entries += Number(entries)
+    group.paid += Number(paid)
+    group.net += Number(net)
+    group.spellings.set(membership, (group.spellings.get(membership) ?? 0) + Number(entries))
+    groups.set(key, group)
+  }
+  return [...groups].map(([key, { spellings, ...totals }]) => ({
+    name: key === 'guest' ? 'Guest' : [...spellings].sort((a, b) => b[1] - a[1] || a[0].localeCompare(b[0]))[0][0],
+    ...totals
+  })).sort((a, b) => b.entries - a.entries || a.name.localeCompare(b.name))
+}
+
 export function statsRange(params, today) {
   const monday = today.subtract({ days: today.dayOfWeek - 1 })
   const lastMonthEnd = today.with({ day: 1 }).subtract({ days: 1 })
@@ -253,7 +270,7 @@ export async function production(request, response, url, form, escape, page) {
         weeks.push({ week: week.toString(), net: Number(r?.net ?? 0), gross: Number(r?.gross ?? 0), paid: Number(r?.paid ?? 0),
           refunds: Number(r?.refunds ?? 0), free: Number(r?.free ?? 0), entries: Number(r?.entries ?? 0) })
       }
-      const types = typeRows.map(r => ({ name: r.membership, entries: Number(r.entries), paid: Number(r.paid), net: Number(r.net) }))
+      const types = groupMemberships(typeRows)
       const sum = key => weeks.reduce((n, w) => n + w[key], 0)
       const [net, paid, refunds, free, entries] = ['net', 'paid', 'refunds', 'free', 'entries'].map(sum)
       const maxNet = Math.max(1, ...weeks.map(w => w.net))

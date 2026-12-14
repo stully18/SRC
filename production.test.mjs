@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict'
 import test from 'node:test'
 import { Temporal } from '@js-temporal/polyfill'
-import { statsRange } from './production.mjs'
+import { groupMemberships, statsRange } from './production.mjs'
 
 const today = Temporal.PlainDate.from('2026-12-16')
 const range = query => statsRange(new URLSearchParams(query), today)
@@ -22,4 +22,16 @@ test('stats reject reversed, impossible, partial, and oversized ranges', () => {
   for (const query of ['from=2026-12-10&to=2026-12-01', 'from=2026-02-30&to=2026-03-01',
     'from=2026-12-01', 'from=2020-01-01&to=2026-12-01']) assert.ok(range(query).error, query)
   assert.equal(range('from=2026-12-01&to=2026-12-07').error, undefined)
+})
+
+test('membership stats merge every guest variant and spelling variants of other types', () => {
+  const row = (membership, entries, paid, net) => ({ membership, entries: String(entries), paid: String(paid), net: String(net) })
+  const types = groupMemberships([
+    row('Undergraduate', 65, 0, 0), row('undergraduate', 1, 0, 0), row('Add on', 1, 1, 26913), row('Add-On', 2, 2, 2000),
+    row('Guest (Davison M.)', 1, 1, 500), row('Guest(Angela Maza)', 1, 1, 500), row('Guest Not Affiliated', 1, 1, 1500),
+    row('Not recorded', 3, 3, 900)
+  ])
+  assert.deepEqual(types.map(({ name, entries, paid, net }) => [name, entries, paid, net]), [
+    ['Undergraduate', 66, 0, 0], ['Add-On', 3, 3, 28913], ['Guest', 3, 3, 2500], ['Not recorded', 3, 3, 900]
+  ])
 })
