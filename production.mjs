@@ -50,6 +50,9 @@ const fields = [
 ]
 const headings = ['Receipt / report date (ET)', 'Saved (ET)', 'Member', 'Rep initials', 'Card', 'Last four', 'Batch', 'Sequence', 'Invoice', 'Amount ($)',
   'First name', 'Last name', 'Membership type', 'Payment method', 'Source', 'Source document', 'Source row']
+const tableColumns = ['Member', 'First name', 'Last name', 'Membership type', 'Amount ($)', 'Rep initials',
+  'Receipt / report date (ET)', 'Payment method', 'Card', 'Last four', 'Batch', 'Sequence', 'Invoice', 'Source']
+  .map(heading => ({ heading: heading === 'Member' ? 'Member number' : heading, index: headings.indexOf(heading) }))
 const dollars = cents => (cents / 100).toFixed(2)
 const displayTime = new Intl.DateTimeFormat('en-US', {
   timeZone: zone, month: 'short', day: 'numeric', year: 'numeric',
@@ -207,8 +210,9 @@ export async function production(request, response, url, form, escape, page) {
     <form><label>Member number<input id="member-search" name="member" list="member-suggestions" autocomplete="off" required maxlength="64" value="${escape(member)}"></label>
     <datalist id="member-suggestions"></datalist><button>Find entries</button>
     <a href="/production?${escape(query.toString())}&amp;csv=1">Export CSV</a></form></div>
-    <div class="scroll"><table><thead><tr>${headings.map(h => '<th>'+h+'</th>').join('')}<th>Actions</th></tr></thead>
-    <tbody>${values.map((row, index) => `<tr>${row.map((v, column) => '<td>'+escape(column === 1 ? displayTime.format(rows[index].entered_at) : column === 0 && rows[index].transaction_at ? displayTime.format(rows[index].transaction_at) : v)+'</td>').join('')}
+    <div class="scroll"><table><thead><tr>${tableColumns.map(({ heading }) => '<th>'+heading+'</th>').join('')}<th>Actions</th></tr></thead>
+    <tbody>${values.map((row, index) => `<tr>${tableColumns.map(({ index: column }) =>
+      '<td>'+escape(column === 0 && rows[index].transaction_at ? displayTime.format(rows[index].transaction_at) : row[column])+'</td>').join('')}
     <td>${rows[index].id == null ? '' : `<form class="delete-sale" method="post" action="/production?${escape(query.toString())}"
     data-confirm="Are you sure you want to delete this transaction?${rows[index].source === 'DPR' ? ' The imported DPR entry will remain.' : ''}">
     <input type="hidden" name="id" value="${escape(rows[index].id)}">
