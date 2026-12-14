@@ -8,11 +8,15 @@ const months = 'january february march april may june july august september octo
 const brands = { visa: 'Visa', mastercard: 'Mastercard', discover: 'Discover', amex: 'American Express', 'american express': 'American Express' }
 const clean = value => String(value ?? '').trim().replace(/\s+/g, ' ')
 
-function reportDate(name) {
-  const match = /^(\d{1,2}) ([a-z]+) (\d{2}|\d{4})\.(?:xlsx|pdf)$/i.exec(name)
-  if (!match || !months.includes(match[2].toLowerCase())) throw new Error('Expected a filename such as 8 October 2026.xlsx or .pdf.')
-  const [, day, month, year] = match
-  const date = `${year.length === 2 ? '20' + year : year}-${String(months.indexOf(month.toLowerCase()) + 1).padStart(2, '0')}-${day.padStart(2, '0')}`
+export function reportDate(name) {
+  const stem = name.trim().replace(/\s*-\s*copy(?=\.(?:xlsx|pdf)$)/i, '')
+  const dayFirst = /^(\d{1,2})(?:st|nd|rd|th)?\s+([a-z]+)\s+(\d{2}|\d{4})\s*\.(?:xlsx|pdf)$/i.exec(stem)
+  const monthFirst = /^([a-z]+)\s+(\d{1,2})(?:st|nd|rd|th)?\s+(\d{2}|\d{4})\s*\.(?:xlsx|pdf)$/i.exec(stem)
+  const [, day, month, year] = dayFirst ?? (monthFirst ? [null, monthFirst[2], monthFirst[1], monthFirst[3]] : [])
+  const monthName = month?.toLowerCase().replace(/^feburary$/, 'february')
+  const monthIndex = months.findIndex(value => value === monthName || value.slice(0, 3) === monthName)
+  if (monthIndex < 0) throw new Error('Expected a dated filename such as 8 October 2026.xlsx or Oct 8 2026.pdf.')
+  const date = `${year.length === 2 ? '20' + year : year}-${String(monthIndex + 1).padStart(2, '0')}-${day.padStart(2, '0')}`
   if (!Number.isFinite(Date.parse(date)) || new Date(date).toISOString().slice(0, 10) !== date) throw new Error('Invalid filename date.')
   return date
 }
@@ -362,7 +366,7 @@ export async function dpr(request, response, form, page) {
       'Content-Type': 'text/html; charset=utf-8',
       'Content-Security-Policy': `default-src 'none'; style-src 'unsafe-inline'; connect-src 'self'; script-src 'sha256-${hash}'; form-action 'self'; frame-ancestors 'none'`
     }).end(page(`<section class="report"><h2>Import DPR reports</h2>
-      <p>Choose a month or year folder. The report date comes from the Excel or PDF filename.</p>
+      <p>Choose a month or year folder. Preview checks Excel and PDF files in that folder and its subfolders. The filename gives the report date.</p>
       <p><label>Report folder <input id="dpr-folder" type="file" webkitdirectory multiple></label></p>
       <p>Only dates marked Ready to import will be added. Dates held for review are skipped.</p>
       <p><button id="dpr-preview">Preview</button> <button id="dpr-save" disabled>Import reports</button></p>

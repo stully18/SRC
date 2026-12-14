@@ -2,7 +2,7 @@ import assert from 'node:assert/strict'
 import test from 'node:test'
 import { readFile } from 'node:fs/promises'
 import ExcelJS from 'exceljs'
-import { missingFieldWarnings, parseDpr, repeatedSalesSections, reportFingerprint, summarizeSalesSections, supplementalPdfSections } from './dpr.mjs'
+import { missingFieldWarnings, parseDpr, repeatedSalesSections, reportDate, reportFingerprint, summarizeSalesSections, supplementalPdfSections } from './dpr.mjs'
 
 async function workbook(total = 5) {
   const book = new ExcelJS.Workbook()
@@ -18,6 +18,17 @@ async function workbook(total = 5) {
   book.addWorksheet('Cash Drawer Reconciliation')
   return book.xlsx.writeBuffer()
 }
+
+test('DPR recognizes date formats from the year-folder preview', () => {
+  assert.equal(reportDate('1 Dec 2026.xlsx'), '2026-12-01')
+  assert.equal(reportDate('August 31 2026.xlsx'), '2026-08-31')
+  assert.equal(reportDate('Feb 8 2026.pdf'), '2026-02-08')
+  assert.equal(reportDate('Feburary 1st 2026.xlsx'), '2026-02-01')
+  assert.equal(reportDate('4 August 2026 - Copy.pdf'), reportDate('04 Aug 26.xlsx'))
+  assert.throws(() => reportDate('Feb 29 2026.pdf'), /Invalid filename date/)
+  assert.throws(() => reportDate('Daily Production Log TEMPLATE JAN 02 2026.pdf'), /Expected a dated filename/)
+  assert.throws(() => reportDate('Usage Jul 2025-July 2026.xlsx'), /Expected a dated filename/)
+})
 
 test('DPR uses filename date and preserves zero-padded IDs and card digits', async () => {
   const report = await parseDpr('8 October 26.xlsx', await workbook())
