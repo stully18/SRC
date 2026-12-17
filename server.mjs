@@ -85,43 +85,34 @@ const weekDateLabel = new Intl.DateTimeFormat('en-US', {
 })
 
 function weekGrid(days, result) {
-  const columns = days.map(day => ({
-    day, start: day + 'T00:00:00', end: offsetDay(day, 1) + 'T00:00:00'
-  }))
-  const headings = columns.map(({ day }) => '<th scope="col"><time datetime="' + day + '">'
+  const headings = days.map(day => '<th scope="col"><time datetime="' + day + '">'
     + weekDateLabel.format(new Date(day)) + '</time></th>').join('')
-  const columnCount = columns.length + 1
+  const opening = 6 * 60 + 30
+  const closing = 22 * 60
+  const minutesPerSlot = 30
+  const wallTime = minutes => String(Math.floor(minutes / 60)).padStart(2, '0')
+    + ':' + String(minutes % 60).padStart(2, '0') + ':00'
+  const slots = Array.from({ length: (closing - opening) / minutesPerSlot }, (_, index) => {
+    const minute = opening + index * minutesPerSlot
+    return [wallTime(minute), wallTime(minute + minutesPerSlot)]
+  })
   const rows = Object.entries(groupShifts(result.shifts)).map(([area, shifts]) => {
-    const slots = new Map()
-    for (const { day, start, end } of columns) {
-      for (const shift of shifts) {
-        if (shift.start >= end || shift.end <= start) continue
-        const begins = shift.start < start ? '00:00:00' : shift.start.slice(11)
-        const finishes = shift.end >= end ? '24:00:00' : shift.end.slice(11)
-        const key = begins + '/' + finishes
-        if (!slots.has(key)) slots.set(key, new Map())
-        const byDay = slots.get(key)
-        if (!byDay.has(day)) byDay.set(day, [])
-        byDay.get(day).push(shift)
-      }
-    }
-    const areaRows = [...slots.keys()].sort().map(key => {
-      const [begins, finishes] = key.split('/')
-      const day = days[0]
-      const range = timeLabel(day + 'T' + begins, day) + '–'
-        + (finishes === '24:00:00' ? 'Midnight' : timeLabel(day + 'T' + finishes, day))
-      const cells = columns.map(({ day }) => {
-        const scheduled = slots.get(key).get(day)
-        return scheduled ? '<td><ul>' + scheduled.map(shift =>
+    const areaRows = slots.map(([begins, finishes]) => {
+      const range = timeLabel(days[0] + 'T' + begins, days[0]) + '–'
+        + timeLabel(days[0] + 'T' + finishes, days[0])
+      const cells = days.map(day => {
+        const start = day + 'T' + begins
+        const end = day + 'T' + finishes
+        const scheduled = shifts.filter(shift => shift.start < end && shift.end > start)
+        return scheduled.length ? '<td><ul>' + scheduled.map(shift =>
           '<li><strong>' + escape(shift.name) + '</strong><small>' + escape(shift.role) + '</small>'
           + (shift.description ? '<small class="shift-description">' + escape(shift.description) + '</small>' : '')
           + '</li>').join('') + '</ul></td>' : '<td></td>'
       }).join('')
       return '<tr><th scope="row" class="week-time">' + range + '</th>' + cells + '</tr>'
     }).join('')
-    return '<tbody><tr class="week-area"><th scope="rowgroup" colspan="' + columnCount + '"><span>' + area + '</span></th></tr>'
-      + (areaRows || '<tr><td colspan="' + columnCount + '" class="no-shifts">No published shifts this week.</td></tr>')
-      + '</tbody>'
+    return '<tbody><tr class="week-area"><th scope="rowgroup" colspan="' + (days.length + 1) + '"><span>' + area + '</span></th></tr>'
+      + areaRows + '</tbody>'
   }).join('')
   return '<div class="week-scroll" tabindex="0" role="region" aria-label="Weekly shift grid">'
     + '<table><thead><tr><th scope="col">Shift time</th>' + headings + '</tr></thead>'
@@ -138,7 +129,7 @@ async function loadHistory(url, live, clock) {
   const monday = offsetDay(date, -((selectedDay.getUTCDay() + 6) % 7))
   const days = Array.from({ length: 7 }, (_, index) => offsetDay(monday, index))
   const sunday = days.at(-1)
-  const header = `<main class="history"><h2>Schedule history</h2><p>Published shifts · Eastern time</p>
+  const header = `<main class="history"><h2>Schedule history</h2><p>Published shifts · Eastern time · 30-minute slots</p>
 <nav class="week-nav" aria-label="Choose week">
 <a href="/history?week=${offsetDay(monday, -7)}">Previous week</a>
 <a href="/history">This week</a><a href="/history?week=${offsetDay(monday, 7)}">Next week</a>
