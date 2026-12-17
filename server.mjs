@@ -84,6 +84,41 @@ const weekDateLabel = new Intl.DateTimeFormat('en-US', {
   weekday: 'short', month: 'short', day: 'numeric', timeZone: 'UTC'
 })
 
+const weekScrollScript = register(`const grid = document.querySelector('.week-scroll')
+const scrollbar = document.querySelector('.week-scroll-top')
+const table = grid.querySelector('table')
+const resize = new ResizeObserver(() => {
+  if (!grid.isConnected) {
+    resize.disconnect()
+    return
+  }
+  scrollbar.firstElementChild.style.width = grid.scrollWidth + 'px'
+  scrollbar.hidden = grid.scrollWidth <= grid.clientWidth
+  scrollbar.scrollLeft = grid.scrollLeft
+})
+resize.observe(grid)
+resize.observe(table)
+scrollbar.addEventListener('scroll', () => { grid.scrollLeft = scrollbar.scrollLeft })
+grid.addEventListener('scroll', () => { scrollbar.scrollLeft = grid.scrollLeft })
+
+let drag
+grid.addEventListener('pointerdown', event => {
+  if (event.pointerType !== 'mouse' || event.button !== 0 ||
+      !table.contains(event.target) || grid.scrollWidth <= grid.clientWidth) return
+  event.preventDefault()
+  drag = { id: event.pointerId, x: event.clientX, start: grid.scrollLeft }
+  grid.setPointerCapture(drag.id)
+  grid.classList.add('week-dragging')
+})
+grid.addEventListener('pointermove', event => {
+  if (drag?.id === event.pointerId) grid.scrollLeft = drag.start + drag.x - event.clientX
+})
+grid.addEventListener('lostpointercapture', event => {
+  if (drag?.id !== event.pointerId) return
+  drag = undefined
+  grid.classList.remove('week-dragging')
+})`)
+
 function weekGrid(days, result) {
   const headings = days.map(day => '<th scope="col"><time datetime="' + day + '">'
     + weekDateLabel.format(new Date(day)) + '</time></th>').join('')
@@ -131,9 +166,11 @@ function weekGrid(days, result) {
     return '<tbody><tr class="week-area"><th scope="rowgroup" colspan="' + (days.length + 1) + '"><span>' + area + '</span></th></tr>'
       + '<tr><th scope="row" class="week-time"><div class="week-axis">' + axis + '</div></th>' + cells + '</tr></tbody>'
   }).join('')
-  return '<div class="week-scroll" tabindex="0" role="region" aria-label="Weekly shift grid">'
+  return '<div class="week-scroll-top" tabindex="0" role="region" aria-label="Scroll weekly schedule horizontally" hidden><div></div></div>'
+    + '<div class="week-scroll" style="--week-intervals:' + duration / minutesPerSlot
+    + '" tabindex="0" role="region" aria-label="Weekly shift grid">'
     + '<table><thead><tr><th scope="col">Shift time</th>' + headings + '</tr></thead>'
-    + rows + '</table></div>'
+    + rows + '</table></div>' + scriptTag(weekScrollScript)
 }
 
 async function loadHistory(url, live, clock) {
@@ -393,6 +430,11 @@ function page(mode, clock, result, error, reportContent, path, signedIn) {
   .week-nav form { display: flex; align-items: center; flex-wrap: wrap; gap: .45rem }
   .week-nav input, .week-nav button { font: inherit; padding: .4rem }
   .week-scroll { overflow: auto; border: 1px solid var(--line); border-radius: .7rem; background: white }
+  .week-scroll-top { overflow-x: scroll; overflow-y: hidden }
+  .week-scroll-top > div { height: 1px }
+  .week-scroll-top:not([hidden]) + .week-scroll { margin-top: .25rem }
+  .week-scroll table { cursor: grab }
+  .week-scroll.week-dragging, .week-scroll.week-dragging table { cursor: grabbing; user-select: none }
   .week-scroll table { width: 100%; border-spacing: 0 }
   .week-scroll th, .week-scroll td { text-align: left; vertical-align: top; padding: .55rem .65rem; border-right: 1px solid var(--line); border-bottom: 1px solid var(--line) }
   .week-scroll tr > :last-child { border-right: 0 }
@@ -403,9 +445,10 @@ function page(mode, clock, result, error, reportContent, path, signedIn) {
   .week-scroll .week-area span { padding-inline: .65rem }
   .week-scroll :is(thead th:not(:first-child), td) { min-width: 9rem }
   .week-scroll td { padding-inline: 0 }
-  .week-axis,.week-timeline { position: relative; height: 1488px }
+  .week-scroll { --week-interval-height: 32px }
+  .week-axis,.week-timeline { position: relative; height: calc(var(--week-intervals) * var(--week-interval-height)) }
   .week-axis span { position: absolute; left: 0; white-space: nowrap; transform: translateY(-50%) }
-  .week-timeline { min-width: calc(var(--lanes) * 9rem); background: repeating-linear-gradient(to bottom, var(--line) 0 1px, transparent 1px 48px) }
+  .week-timeline { min-width: calc(var(--lanes) * 9rem); background: repeating-linear-gradient(to bottom, var(--line) 0 1px, transparent 1px var(--week-interval-height)) }
   .week-shift { position: absolute; box-sizing: border-box; overflow: hidden; padding: 0 .35rem; font-size: .8rem;
     background: var(--accent-wash); color: var(--accent-dark); border: 1px solid var(--line); border-radius: .25rem }
   .week-shift small { font-size: inherit }
